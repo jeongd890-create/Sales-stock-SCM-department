@@ -1754,7 +1754,7 @@ else:
         "유효일자 경과 → **'유효일자 만료'**, 잔여일수 비율 50% 미만 → **'유효일자 관리 필요'**"
     )
 
-    # 1단계(수정사항 2 & 3): 부자재 제외 + '유효일자 만료' / '유효일자 관리 필요' 대상 선별
+    # 2 & 3단계: 부자재 제외 + '유효일자 만료' / '유효일자 관리 필요' 선별
     exp_target_df = inv_merged[
         (inv_merged["브랜드"] != "부자재")
         & (inv_merged["유효일자_관리구분"].isin(["유효일자 만료", "유효일자 관리 필요"]))
@@ -1792,7 +1792,7 @@ else:
         )
         st.altair_chart(exp_chart, use_container_width=True)
 
-        # 수정사항 4 & 5: 그래프 밑 브랜드 복수 선택 후, 3번 선별 결과 기준 필터링 및 솔팅
+        # 4 & 5단계: 그래프 밑 브랜드 복수 선택 칸 생성 + 3번 분류 선별 후 브랜드 필터링 및 솔팅
         available_exp_brands = (
             exp_target_df.groupby("브랜드")[qty_metric]
             .sum()
@@ -1800,20 +1800,26 @@ else:
             .index.tolist()
         )
         selected_exp_brands = st.multiselect(
-            "브랜드 선택 (복수 선택 가능 · 미선택 시 관리 대상 전체 브랜드 표시)",
+            "브랜드 선택 (복수 선택 가능)",
             options=available_exp_brands,
             default=[],
             key="exp_tab_brand_multiselect",
         )
 
-        if selected_exp_brands:
-            table_target_df = exp_target_df[exp_target_df["브랜드"].isin(selected_exp_brands)].copy()
-        else:
-            table_target_df = exp_target_df.copy()
-
-        # '유효일자 만료' 우선 -> '유효일자 관리 필요' 순으로 솔팅 후 잔여일수/잔여비율 오름차순 정렬
+        # 3번 분류 기준('유효일자 만료' -> '유효일자 관리 필요') 우선 선별 및 솔팅
         status_sort_order = {"유효일자 만료": 0, "유효일자 관리 필요": 1}
-        table_target_df["_status_rank"] = table_target_df["유효일자_관리구분"].map(status_sort_order).fillna(9)
+        sorted_by_status_df = exp_target_df.copy()
+        sorted_by_status_df["_status_rank"] = sorted_by_status_df["유효일자_관리구분"].map(status_sort_order).fillna(9)
+        sorted_by_status_df = sorted_by_status_df.sort_values(
+            by=["_status_rank", "잔여일수", "잔여비율(%)"],
+            ascending=[True, True, True],
+        )
+
+        # 선택된 브랜드만 표로 표시 (복수 선택 가능)
+        if selected_exp_brands:
+            table_target_df = sorted_by_status_df[sorted_by_status_df["브랜드"].isin(selected_exp_brands)].copy()
+        else:
+            table_target_df = sorted_by_status_df.iloc[0:0].copy()
 
         exp_cols = [
             "유효일자_관리구분",
@@ -1833,13 +1839,10 @@ else:
             "불량환산",
             "합계수량",
         ]
-        exp_sorted = (
-            table_target_df.sort_values(
-                by=["_status_rank", "잔여일수", "잔여비율(%)"],
-                ascending=[True, True, True],
-            )[exp_cols]
-            .reset_index(drop=True)
-        )
+        exp_sorted = table_target_df[exp_cols].reset_index(drop=True)
+
+        if not selected_exp_brands:
+            st.info("👆 위에서 조회할 브랜드를 1개 이상 선택하면 해당 브랜드의 유효일자 관리 표가 표시됩니다.")
 
         st.dataframe(exp_sorted, use_container_width=True, hide_index=True, height=360)
 
