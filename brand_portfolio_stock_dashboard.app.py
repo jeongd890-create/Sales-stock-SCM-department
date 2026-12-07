@@ -577,67 +577,6 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
 
 
 @st.cache_data(show_spinner=False)
-def parse_nondelivery_bytes(file_bytes: bytes) -> tuple[pd.DataFrame, dict]:
-    xls = pd.ExcelFile(io.BytesIO(file_bytes), engine="openpyxl")
-    sheet_name = "미납내역(RAW)" if "미납내역(RAW)" in xls.sheet_names else xls.sheet_names[0]
-    df = pd.read_excel(xls, sheet_name=sheet_name)
-    df.columns = [str(c).replace("\n", " ").strip() for c in df.columns]
-
-    amt_col = next((c for c in df.columns if "미납금액" in c), None)
-    qty_col = next((c for c in df.columns if "미납" in c and "수량" in c), None)
-    reason_col = next((c for c in df.columns if "미납사유" in c), None)
-    ch_col = next((c for c in df.columns if "CHANNEL" in c.upper() or "채널" in c), None)
-    dt_col = next((c for c in df.columns if "납품일자" in c or "일자" in c), None)
-
-    out = df.copy()
-    out["미납금액_num"] = pd.to_numeric(out[amt_col], errors="coerce").fillna(0.0) if amt_col else 0.0
-    out["미납수량_num"] = pd.to_numeric(out[qty_col], errors="coerce").fillna(0.0) if qty_col else 0.0
-    out["미납사유_clean"] = out[reason_col].fillna("미기재").astype(str).str.strip() if reason_col else "미기재"
-    out["CHANNEL_clean"] = out[ch_col].fillna("미구분").astype(str).str.strip() if ch_col else "미구분"
-
-    if dt_col:
-        dt_parsed = pd.to_datetime(out[dt_col], errors="coerce").dropna()
-        months_cnt = max(int(dt_parsed.dt.to_period("M").nunique()), 1) if not dt_parsed.empty else 44
-        period_str = (
-            f"{dt_parsed.min().strftime('%Y-%m')} ~ {dt_parsed.max().strftime('%Y-%m')} ({months_cnt}개월)"
-            if not dt_parsed.empty
-            else "기간정보 없음(44개월 기준)"
-        )
-    else:
-        months_cnt = 44
-        period_str = "기간정보 없음(44개월 기준)"
-
-    def _root_cause(s: str) -> str:
-        if "수입" in s:
-            return "수입 지연/이슈"
-        if any(k in s for k in ["임가공", "덧방", "시험성적서", "입수변경", "불량이슈"]):
-            return "임가공/생산/품질이슈"
-        if any(k in s for k in ["재고", "단종"]):
-            return "재고부족/단종"
-        if any(k in s for k in ["납품 기준", "발주", "단가"]):
-            return "발주/납품기준/단가이슈"
-        if any(k in s for k in ["소터", "파손", "배송", "오이고", "거점", "오피킹", "오분배", "유통기한", "바코드", "표식지"]):
-            return "물류/센터/출고이슈"
-        if s == "미기재":
-            return "미기재"
-        return "기타"
-
-    out["원인대분류"] = out["미납사유_clean"].apply(_root_cause)
-    total_amt = float(out["미납금액_num"].sum())
-    annualized_amt = (total_amt / float(months_cnt)) * 12.0
-
-    meta = {
-        "rows": len(out),
-        "total_amt": total_amt,
-        "total_qty": float(out["미납수량_num"].sum()),
-        "months_cnt": months_cnt,
-        "period_str": period_str,
-        "annualized_amt": annualized_amt,
-    }
-    return out, meta
-
-
-@st.cache_data(show_spinner=False)
 def classify_skus_cached(
     unique_sku_df: pd.DataFrame,
     master_records: tuple[tuple[str, str], ...],
@@ -887,7 +826,7 @@ if "selected_forecast_sku" not in st.session_state:
 top_l, top_r = st.columns([1.35, 1.15])
 with top_l:
     st.title("📦 브랜드 및 포트폴리오별 통합 재고 현황")
-    st.caption("브랜드/포트폴리오 세분화 · 유효일자(제조일+3년, 부자재/사은품 제외) 관리 · 수입리드타임 기반 DOH·ROP·회전율·미납률 관리")
+    st.caption("브랜드/포트폴리오 세분화 · 부진재고 및 유효일자(제조일+3년, 부자재/사은품 제외) 관리 · 수입리드타임 기반 DOH·ROP·회전율 관리")
 
 with top_r:
     with st.container(border=True):
@@ -940,7 +879,7 @@ with top_r:
                     st.success(f"신규 제품코드 '{clean_c}' ({new_brand})가 즉시 연동되었습니다.")
                     st.rerun()
 
-up_c1, up_c2, up_c3 = st.columns(3)
+up_c1, up_c2 = st.columns(2)
 with up_c1:
     with st.container(border=True):
         uploaded_inv = st.file_uploader(
@@ -954,13 +893,6 @@ with up_c2:
             "🚚 2. '일일출고 현황' 파일 업로드",
             type=["xlsx", "xls", "csv"],
             key="uploader_outbound_main",
-        )
-with up_c3:
-    with st.container(border=True):
-        uploaded_nd = st.file_uploader(
-            "📉 3. '미납내역' 파일 업로드 (목표 미납률 산출)",
-            type=["xlsx", "xls"],
-            key="uploader_nondelivery_main",
         )
 
 if uploaded_inv is None:
@@ -1006,25 +938,12 @@ if uploaded_out is not None:
     except Exception as e:
         st.warning(f"⚠️ '일일출고 현황' 파일 파싱 중 참고사항: {e}")
 
-nd_df = None
-nd_info = None
-if uploaded_nd is not None:
-    try:
-        nd_df, nd_info = parse_nondelivery_bytes(uploaded_nd.getvalue())
-    except Exception as e:
-        st.warning(f"⚠️ '미납내역' 파일 파싱 중 참고사항: {e}")
-
 st.success(
     f"✅ {meta['source_label']} 로드 완료 | 전체 {meta['raw_total_rows']:,}건 중 제외({', '.join(EXCLUDED_KEYWORDS)}) {meta['excluded_rows']:,}건 "
     f"({int(meta['excluded_qty']):,} EA) 반영 → **분석 대상 {meta['final_rows']:,}건 (고유 SKU {meta['unique_skus']:,}종)**"
     + (
         f" | 🚚 일일출고 {outbound_info['rows']:,}건 ({outbound_info['date_range']})"
         if outbound_info
-        else ""
-    )
-    + (
-        f" | 📉 미납내역 {nd_info['rows']:,}건 (누적 {nd_info['total_amt']:,.0f}원, {nd_info['period_str']})"
-        if nd_info
         else ""
     )
 )
@@ -1075,7 +994,6 @@ shelf_eval_rows = [
 shelf_eval_df = pd.DataFrame(shelf_eval_rows, index=inv_merged.index)
 inv_merged = pd.concat([inv_merged, shelf_eval_df], axis=1)
 
-# 부자재 및 사은품 제외 시 제조일 기준 3년 만기일 반영
 calc_exp_dates = [
     calc_three_year_expiry_from_mfg(r.제조일자_raw, shelf_life_years=3)
     if r.브랜드 not in {"부자재", "사은품"}
@@ -1145,11 +1063,11 @@ with v_col2:
         st.rerun()
 with v_col3:
     if st.button(
-        "⏳ 유효일자 관리",
-        type="primary" if st.session_state["active_tab"] == "⏳ 유효일자 관리" else "secondary",
+        "⏳ 부진재고 및 유효일자 관리 재고",
+        type="primary" if st.session_state["active_tab"] == "⏳ 부진재고 및 유효일자 관리 재고" else "secondary",
         use_container_width=True,
     ):
-        st.session_state["active_tab"] = "⏳ 유효일자 관리"
+        st.session_state["active_tab"] = "⏳ 부진재고 및 유효일자 관리 재고"
         st.rerun()
 
 if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
@@ -1184,7 +1102,7 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
             use_container_width=True,
             hide_index=True,
             height=240,
-            key="sku_brand_editor_v15",
+            key="sku_brand_editor_v16",
         )
 
         changed_pairs = {}
@@ -1623,7 +1541,6 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
                 "⚠️ 주의(발주검토 필요)",
                 "✅ 안정(리드타임 확보)",
                 "🟢 출고없음(재고확인)",
-                "⚪ 로션코드변경_제외",
             ],
             default=["🚨 위험(수입리드타임 대비 부족)", "⚠️ 주의(발주검토 필요)"],
             key="scm_alert_filter_top",
@@ -1718,7 +1635,6 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
         one_row = scm_df[scm_df["상품"] == picked_me_graph].iloc[0]
         s_c1, s_c2, s_c3, s_c4 = st.columns(4)
 
-        # 수정사항 1: 각 지표 옆에 절반 크기 글씨로 의미 설명 + 산출 파일/수치/계산식 표시
         with s_c1:
             st.markdown(
                 f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
@@ -1831,55 +1747,6 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
     ]
     st.dataframe(filtered_scm[scm_cols], use_container_width=True, hide_index=True, height=340)
 
-    st.markdown('<div class="section-title">📉 미납내역 분석 및 전체 매출액 대비 목표 미납률 설정</div>', unsafe_allow_html=True)
-
-    nd_c1, nd_c2 = st.columns([1.4, 1.0])
-    with nd_c1:
-        annual_revenue_krw = st.number_input(
-            "연간 전체 매출액(원) 입력 (미납률 산출 기준 · 기본 300억, 5억 단위)",
-            min_value=500_000_000.0,
-            max_value=10_000_000_000_000.0,
-            value=30_000_000_000.0,
-            step=500_000_000.0,
-            format="%.0f",
-            key="scm_annual_revenue_input",
-        )
-    with nd_c2:
-        reduction_pct = st.slider(
-            "미납 감축 목표 비율(%)",
-            min_value=10.0,
-            max_value=70.0,
-            value=37.5,
-            step=2.5,
-            key="scm_target_reduction_pct",
-        )
-
-    if nd_df is not None and nd_info is not None:
-        ann_nd_amt = float(nd_info["annualized_amt"])
-        actual_rate_pct = (ann_nd_amt / float(annual_revenue_krw)) * 100.0
-        target_rate_pct = actual_rate_pct * (1.0 - float(reduction_pct) / 100.0)
-        target_ann_amt = ann_nd_amt * (1.0 - float(reduction_pct) / 100.0)
-
-        r1, r2, r3, r4 = st.columns(4)
-        r1.metric("누적 미납금액", f"{nd_info['total_amt']:,.0f}원")
-        r2.metric("연환산 미납금액", f"{ann_nd_amt:,.0f}원/년")
-        r3.metric("매출 대비 실적 미납률", f"{actual_rate_pct:.2f}%")
-        r4.metric("매출 대비 목표 미납률", f"{target_rate_pct:.2f}% (목표액 {target_ann_amt:,.0f}원)")
-
-        cause_tbl = (
-            nd_df.groupby("원인대분류", as_index=False)
-            .agg(
-                건수=("미납금액_num", "count"),
-                미납수량=("미납수량_num", "sum"),
-                미납금액=("미납금액_num", "sum"),
-            )
-            .sort_values(by="미납금액", ascending=False)
-        )
-        cause_tbl["금액비중(%)"] = (cause_tbl["미납금액"] / max(nd_info["total_amt"], 1.0) * 100.0).round(2)
-        st.dataframe(cause_tbl, use_container_width=True, hide_index=True, height=240)
-    else:
-        st.info("💡 '미납내역' 엑셀 파일을 업로드하면 원인별 미납금액과 전체 매출액 대비 실적·목표 미납률이 자동 산출됩니다.")
-
     st.download_button(
         label="📥 SCM 커버리지(DOH)·안전재고·회전율 지표 엑셀 다운로드",
         data=to_excel_bytes(filtered_scm[scm_cols], sheet_name="SCM_지표_알림"),
@@ -1888,8 +1755,7 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
     )
 
 else:
-    # 전용 칸: 유효일자 관리
-    st.markdown('<div class="section-title">⏳ 유효일자 관리 전용 칸 (유통기한 3년 기준 · 부자재·사은품 제외)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">⏳ 부진재고 및 유효일자 관리 재고 전용 칸 (유통기한 3년 기준 · 부자재·사은품 제외)</div>', unsafe_allow_html=True)
     st.caption(
         f"기준일: **{today_ref.strftime('%Y-%m-%d')}** | 유통기한: **제조일로부터 3년** (예: `2026-09-02` → `2029-09-01`, **부자재·사은품 제외**) | "
         "유효일자 경과 → **'유효일자 만료'**, 잔여일수 비율 50% 미만 → **'유효일자 관리 필요'**"
@@ -1931,7 +1797,6 @@ else:
             key="exp_tab_brand_multiselect",
         )
 
-        # 수정사항 2: 브랜드 미선택 시 기존 브랜드별 그래프, 브랜드 선택 시 포트폴리오(카테고리)별 그래프 표시
         if selected_exp_brands:
             cat_target_df = sorted_by_status_df[sorted_by_status_df["브랜드"].isin(selected_exp_brands)].copy()
             exp_cat_sum = (
@@ -1990,10 +1855,8 @@ else:
             "센터",
             "셀",
             "화주LOT",
-            "제조일자",
             "유효일자",
             "잔여일수",
-            "총수명일수",
             "잔여비율(%)",
             "정상환산",
             "불량환산",
@@ -2004,9 +1867,9 @@ else:
         st.dataframe(exp_sorted, use_container_width=True, hide_index=True, height=360)
 
         st.download_button(
-            label="📥 유효일자 관리 품목 엑셀 다운로드",
-            data=to_excel_bytes(exp_sorted, sheet_name="유효일자_관리"),
-            file_name="유효일자_관리_품목.xlsx",
+            label="📥 부진재고 및 유효일자 관리 재고 엑셀 다운로드",
+            data=to_excel_bytes(exp_sorted, sheet_name="부진_유효일자_관리"),
+            file_name="부진재고_및_유효일자_관리_재고.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
     else:
