@@ -1184,7 +1184,7 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
             use_container_width=True,
             hide_index=True,
             height=240,
-            key="sku_brand_editor_v14",
+            key="sku_brand_editor_v15",
         )
 
         changed_pairs = {}
@@ -1339,7 +1339,6 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
                 st.rerun()
 
     st.markdown(f"#### 📋 [{sel_brand}] 상세 재고 내역 (센터 · 셀 · LOT · 유효일자별)")
-    # 수정사항 1: 제조일자, 잔여일수, 잔여비율, 유효일자 관리구분 삭제
     detail_cols = [
         "센터",
         "셀",
@@ -1500,7 +1499,6 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
         st.dataframe(styled_fc, use_container_width=True, hide_index=True, height=260)
 
 elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
-    # 수정사항 8: 각 기준 옆에 조그만한 글씨로 설명
     st.markdown(
         '<div class="section-title">🛡️ 출고/수주 대비 커버리지(DOH) 및 안전재고(Safety Stock) 알림'
         '<span class="small-note">[DOH = 재고파일 정상수량÷출고파일 일평균출고 | 안전재고 = 일평균출고×안전재고일수 | ROP = 일평균출고×(수입LT+안전재고일수)]</span></div>',
@@ -1720,13 +1718,14 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
         one_row = scm_df[scm_df["상품"] == picked_me_graph].iloc[0]
         s_c1, s_c2, s_c3, s_c4 = st.columns(4)
 
-        # 수정사항 2: 각 지표 옆에 절반 크기 글씨로 산출 파일/수치/계산식 표시
+        # 수정사항 1: 각 지표 옆에 절반 크기 글씨로 의미 설명 + 산출 파일/수치/계산식 표시
         with s_c1:
             st.markdown(
                 f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
                 f"<div style='font-size:0.875rem;color:#334155;'>커버리지(DOH)</div>"
                 f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['커버리지(DOH, 일)']} 일"
-                f"<span class='half-formula'>[재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']} ({out_denom_days}일 기준)]</span></div>"
+                f"<span class='half-formula'>의미: 현재 정상재고가 일평균 출고 속도로 며칠 버틸 수 있는지 나타냄<br>"
+                f"산출: [재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']} ({out_denom_days}일 기준)]</span></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
@@ -1735,7 +1734,8 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
                 f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
                 f"<div style='font-size:0.875rem;color:#334155;'>ROP 충족률</div>"
                 f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['ROP_충족률(%)']} %"
-                f"<span class='half-formula'>[재고파일 정상수량 {int(one_row['정상환산']):,} ÷ ROP {int(one_row['발주점(ROP, EA)']):,} ({one_row['일평균_출고량']}×({import_lt_days}+{safety_days}일))]</span></div>"
+                f"<span class='half-formula'>의미: 수입 리드타임+안전재고 확보 기준(발주점) 대비 현재 재고 수준<br>"
+                f"산출: [재고파일 정상수량 {int(one_row['정상환산']):,} ÷ ROP {int(one_row['발주점(ROP, EA)']):,} ({one_row['일평균_출고량']}×({import_lt_days}+{safety_days}일))]</span></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
@@ -1744,7 +1744,8 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
                 f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
                 f"<div style='font-size:0.875rem;color:#334155;'>연간 재고회전율(ITO)</div>"
                 f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['연간_재고회전율(ITO, 회)']} 회"
-                f"<span class='half-formula'>[(출고파일 일평균 {one_row['일평균_출고량']} × 365일) ÷ 재고파일 정상수량 {int(one_row['정상환산']):,}]</span></div>"
+                f"<span class='half-formula'>의미: 현재 재고가 1년 동안 출고로 몇 번 회전(소진·보충)되는지 나타냄<br>"
+                f"산출: [(출고파일 일평균 {one_row['일평균_출고량']} × 365일) ÷ 재고파일 정상수량 {int(one_row['정상환산']):,}]</span></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
@@ -1753,12 +1754,12 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
                 f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
                 f"<div style='font-size:0.875rem;color:#334155;'>예상 결품일</div>"
                 f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['예상_결품일']}"
-                f"<span class='half-formula'>[오늘({base_today.strftime('%Y-%m-%d')}) + (재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']})]</span></div>"
+                f"<span class='half-formula'>의미: 추가 입고가 없을 때 현재 출고 속도로 재고가 소진되는 예상 날짜<br>"
+                f"산출: [오늘({base_today.strftime('%Y-%m-%d')}) + (재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']})]</span></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
 
-        # 수정사항 3: 개별 ME코드 선택 시에도 보조 지표 보기 선택에 따라 그래프 전환
         if chart_metric_mode == "DOH vs 리드타임/위험선":
             one_df = pd.DataFrame(
                 {
@@ -1834,7 +1835,6 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
 
     nd_c1, nd_c2 = st.columns([1.4, 1.0])
     with nd_c1:
-        # 수정사항 9: 기본 300억(30,000,000,000), 5억(500,000,000) 단위 설정
         annual_revenue_krw = st.number_input(
             "연간 전체 매출액(원) 입력 (미납률 산출 기준 · 기본 300억, 5억 단위)",
             min_value=500_000_000.0,
@@ -1888,14 +1888,13 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
     )
 
 else:
-    # 전용 칸: 유효일자 관리 (수정사항 1, 4, 5 반영)
+    # 전용 칸: 유효일자 관리
     st.markdown('<div class="section-title">⏳ 유효일자 관리 전용 칸 (유통기한 3년 기준 · 부자재·사은품 제외)</div>', unsafe_allow_html=True)
     st.caption(
         f"기준일: **{today_ref.strftime('%Y-%m-%d')}** | 유통기한: **제조일로부터 3년** (예: `2026-09-02` → `2029-09-01`, **부자재·사은품 제외**) | "
         "유효일자 경과 → **'유효일자 만료'**, 잔여일수 비율 50% 미만 → **'유효일자 관리 필요'**"
     )
 
-    # 부자재 및 사은품 제외 + '유효일자 만료' / '유효일자 관리 필요' 선별
     exp_target_df = inv_merged[
         (~inv_merged["브랜드"].isin(["부자재", "사은품"]))
         & (inv_merged["유효일자_관리구분"].isin(["유효일자 만료", "유효일자 관리 필요"]))
@@ -1911,29 +1910,6 @@ else:
     e4.metric("유효일자 만료", f"{len(expired_df):,}건 ({int(expired_df[qty_metric].sum()):,} EA)")
 
     if not exp_target_df.empty:
-        exp_brand_sum = (
-            exp_target_df.groupby(["브랜드", "유효일자_관리구분"], as_index=False)[qty_metric]
-            .sum()
-            .sort_values(by=qty_metric, ascending=False)
-        )
-        exp_chart = (
-            alt.Chart(exp_brand_sum)
-            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-            .encode(
-                x=alt.X("브랜드:N", sort="-y", title="브랜드"),
-                y=alt.Y(f"{qty_metric}:Q", title="관리 대상 재고수량(EA)"),
-                color=alt.Color("유효일자_관리구분:N", title="관리 구분"),
-                tooltip=[
-                    alt.Tooltip("브랜드:N", title="브랜드"),
-                    alt.Tooltip("유효일자_관리구분:N", title="관리 구분"),
-                    alt.Tooltip(f"{qty_metric}:Q", title="재고수량(EA)", format=","),
-                ],
-            )
-            .properties(height=300)
-        )
-        st.altair_chart(exp_chart, use_container_width=True)
-
-        # 3번 분류 기준('유효일자 만료' -> '유효일자 관리 필요') 우선 선별 및 솔팅
         status_sort_order = {"유효일자 만료": 0, "유효일자 관리 필요": 1}
         sorted_by_status_df = exp_target_df.copy()
         sorted_by_status_df["_status_rank"] = sorted_by_status_df["유효일자_관리구분"].map(status_sort_order).fillna(9)
@@ -1942,7 +1918,6 @@ else:
             ascending=[True, True, True],
         )
 
-        # 그래프 밑 브랜드 복수 선택 칸 생성 (미선택 시 관리 대상 전체 브랜드 기본 표시)
         available_exp_brands = (
             sorted_by_status_df.groupby("브랜드")[qty_metric]
             .sum()
@@ -1950,15 +1925,60 @@ else:
             .index.tolist()
         )
         selected_exp_brands = st.multiselect(
-            "브랜드 선택 (복수 선택 가능 · 미선택 시 관리 대상 전체 브랜드 표시)",
+            "브랜드 선택 (복수 선택 가능 · 미선택 시 전체 브랜드 표시 / 선택 시 브랜드 카테고리(포트폴리오)별 그래프 표시)",
             options=available_exp_brands,
             default=[],
             key="exp_tab_brand_multiselect",
         )
 
+        # 수정사항 2: 브랜드 미선택 시 기존 브랜드별 그래프, 브랜드 선택 시 포트폴리오(카테고리)별 그래프 표시
         if selected_exp_brands:
-            table_target_df = sorted_by_status_df[sorted_by_status_df["브랜드"].isin(selected_exp_brands)].copy()
+            cat_target_df = sorted_by_status_df[sorted_by_status_df["브랜드"].isin(selected_exp_brands)].copy()
+            exp_cat_sum = (
+                cat_target_df.groupby(["브랜드", "최종_포트폴리오", "유효일자_관리구분"], as_index=False)[qty_metric]
+                .sum()
+                .sort_values(by=qty_metric, ascending=False)
+            )
+            exp_chart = (
+                alt.Chart(exp_cat_sum)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("최종_포트폴리오:N", sort="-y", title="포트폴리오(카테고리)"),
+                    y=alt.Y(f"{qty_metric}:Q", title="관리 대상 재고수량(EA)"),
+                    color=alt.Color("최종_포트폴리오:N", title="포트폴리오(카테고리)"),
+                    tooltip=[
+                        alt.Tooltip("브랜드:N", title="브랜드"),
+                        alt.Tooltip("최종_포트폴리오:N", title="포트폴리오(카테고리)"),
+                        alt.Tooltip("유효일자_관리구분:N", title="관리 구분"),
+                        alt.Tooltip(f"{qty_metric}:Q", title="재고수량(EA)", format=","),
+                    ],
+                )
+                .properties(height=320)
+            )
+            st.altair_chart(exp_chart, use_container_width=True)
+            table_target_df = cat_target_df.copy()
         else:
+            exp_brand_sum = (
+                sorted_by_status_df.groupby(["브랜드", "유효일자_관리구분"], as_index=False)[qty_metric]
+                .sum()
+                .sort_values(by=qty_metric, ascending=False)
+            )
+            exp_chart = (
+                alt.Chart(exp_brand_sum)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("브랜드:N", sort="-y", title="브랜드"),
+                    y=alt.Y(f"{qty_metric}:Q", title="관리 대상 재고수량(EA)"),
+                    color=alt.Color("유효일자_관리구분:N", title="관리 구분"),
+                    tooltip=[
+                        alt.Tooltip("브랜드:N", title="브랜드"),
+                        alt.Tooltip("유효일자_관리구분:N", title="관리 구분"),
+                        alt.Tooltip(f"{qty_metric}:Q", title="재고수량(EA)", format=","),
+                    ],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(exp_chart, use_container_width=True)
             table_target_df = sorted_by_status_df.copy()
 
         exp_cols = [
