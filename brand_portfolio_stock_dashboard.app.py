@@ -421,19 +421,25 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
         raw_df = pd.read_csv(io.BytesIO(file_bytes))
     else:
         xls = pd.ExcelFile(io.BytesIO(file_bytes), engine="openpyxl")
-        sheet = xls.sheet_names[0]
-        preview = pd.read_excel(xls, sheet_name=sheet, header=None, nrows=10)
-        header_row = 0
+        target_sheets = xls.sheet_names[:2]
         code_tokens = {"상품코드", "제품코드", "품목코드", "상품", "제품", "품목", "ME코드"}
         qty_tokens = {"출고수량", "출고", "수량", "환산", "수주량", "합계", "출고량", "매출수량"}
-        for r_idx in range(len(preview)):
-            vals = {str(v).strip() for v in preview.iloc[r_idx].tolist() if pd.notna(v)}
-            if (vals & code_tokens or any("코드" in x or "상품" in x for x in vals)) and (
-                vals & qty_tokens or any("수량" in x or "출고" in x for x in vals)
-            ):
-                header_row = r_idx
-                break
-        raw_df = pd.read_excel(xls, sheet_name=sheet, header=header_row)
+        sheet_frames = []
+        for sheet in target_sheets:
+            preview = pd.read_excel(xls, sheet_name=sheet, header=None, nrows=10)
+            header_row = 0
+            for r_idx in range(len(preview)):
+                vals = {str(v).strip() for v in preview.iloc[r_idx].tolist() if pd.notna(v)}
+                if (vals & code_tokens or any("코드" in x or "상품" in x for x in vals)) and (
+                    vals & qty_tokens or any("수량" in x or "출고" in x for x in vals)
+                ):
+                    header_row = r_idx
+                    break
+            part_df = pd.read_excel(xls, sheet_name=sheet, header=header_row)
+            if part_df is not None and not part_df.empty:
+                part_df.columns = [str(c).strip() for c in part_df.columns]
+                sheet_frames.append(part_df)
+        raw_df = pd.concat(sheet_frames, ignore_index=True) if sheet_frames else pd.DataFrame()
 
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -566,6 +572,7 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
         "denom_days": int(span_days),
         "unique_days": unique_days,
         "date_range": date_range_str,
+        "sheets_used": ", ".join(target_sheets) if not fname.endswith(".csv") else "CSV",
         "div_col": div_col or "구분열 없음(전체 집계)",
         "used_sales_filter": has_sales_div,
         "date_col": date_col or "Date/일자열 없음",
@@ -942,7 +949,7 @@ st.success(
     f"✅ {meta['source_label']} 로드 완료 | 전체 {meta['raw_total_rows']:,}건 중 제외({', '.join(EXCLUDED_KEYWORDS)}) {meta['excluded_rows']:,}건 "
     f"({int(meta['excluded_qty']):,} EA) 반영 → **분석 대상 {meta['final_rows']:,}건 (고유 SKU {meta['unique_skus']:,}종)**"
     + (
-        f" | 🚚 일일출고 {outbound_info['rows']:,}건 ({outbound_info['date_range']})"
+        f" | 🚚 일일출고({outbound_info['sheets_used']}) {outbound_info['rows']:,}건 ({outbound_info['date_range']})"
         if outbound_info
         else ""
     )
@@ -1044,7 +1051,7 @@ else:
     sku_view["일평균_출고량"] = (sku_view["정상환산"] / 30.0).round(2)
     sku_view["월예상_출고량"] = sku_view["정상환산"].round(0)
 
-v_col1, v_col2, v_col3 = st.columns([1, 1, 1])
+v_col1, v_col2, v_col3, v_col4 = st.columns([1, 1, 1, 1])
 with v_col1:
     if st.button(
         "📊 브랜드 · 포트폴리오 현황 & 매핑 수정",
@@ -1055,13 +1062,21 @@ with v_col1:
         st.rerun()
 with v_col2:
     if st.button(
+        "📑 재고 피벗 (Sheet2 동일)",
+        type="primary" if st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)" else "secondary",
+        use_container_width=True,
+    ):
+        st.session_state["active_tab"] = "📑 재고 피벗 (Sheet2 동일)"
+        st.rerun()
+with v_col3:
+    if st.button(
         "🛡️ SCM 팔로우업: DOH & 안전재고 알림",
         type="primary" if st.session_state["active_tab"] == "🛡️ SCM 팔로우업" else "secondary",
         use_container_width=True,
     ):
         st.session_state["active_tab"] = "🛡️ SCM 팔로우업"
         st.rerun()
-with v_col3:
+with v_col4:
     if st.button(
         "⏳ 부진재고 및 유효일자 관리 재고",
         type="primary" if st.session_state["active_tab"] == "⏳ 부진재고 및 유효일자 관리 재고" else "secondary",
@@ -1416,6 +1431,74 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
         )
         st.dataframe(styled_fc, use_container_width=True, hide_index=True, height=260)
 
+elif st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)":
+    st.markdown('<div class="section-title">📑 재고 피벗 (첨부 재고파일 Sheet2 서식 동일 피벗)</div>', unsafe_allow_html=True)
+
+    piv_grp = (
+        inv_merged.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
+        .agg(
+            합계_환산=("정상환산", "sum"),
+            합계_환산2=("불량환산", "sum"),
+            합계_총재고=("합계수량", "sum"),
+        )
+    )
+    piv_grp["합계_환산"] = piv_grp["합계_환산"].round(0).astype(int)
+    piv_grp["합계_환산2"] = piv_grp["합계_환산2"].round(0).astype(int)
+    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
+
+    pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
+    with pv_c1:
+        piv_brand_sel = st.multiselect(
+            "브랜드 필터(전체 시 미선택)",
+            options=sorted(piv_grp["브랜드"].unique().tolist()),
+            default=[],
+            key="piv_sheet2_brand_filter",
+        )
+    with pv_c2:
+        piv_hide_zero = st.checkbox("합계 : 환산 0 제외", value=False, key="piv_sheet2_hide_zero")
+    with pv_c3:
+        piv_search = st.text_input("상품코드 / 상품명 검색", placeholder="예: ME00421150, 스프레이...", key="piv_sheet2_search")
+
+    view_piv = piv_grp.copy()
+    if piv_brand_sel:
+        view_piv = view_piv[view_piv["브랜드"].isin(piv_brand_sel)]
+    if piv_hide_zero:
+        view_piv = view_piv[view_piv["합계_환산"] > 0]
+    if str(piv_search or "").strip():
+        q_s = str(piv_search).strip().lower()
+        view_piv = view_piv[
+            view_piv["상품"].str.lower().str.contains(q_s, na=False)
+            | view_piv["상품명"].str.lower().str.contains(q_s, na=False)
+        ]
+
+    view_piv = view_piv.sort_values(by=["상품", "상품명"]).reset_index(drop=True)
+
+    sheet2_like_df = view_piv[["상품", "상품명", "합계_환산", "합계_환산2"]].rename(
+        columns={"합계_환산": "합계 : 환산", "합계_환산2": "합계 : 환산2"}
+    )
+
+    tot_환산 = int(sheet2_like_df["합계 : 환산"].sum()) if not sheet2_like_df.empty else 0
+    tot_환산2 = int(sheet2_like_df["합계 : 환산2"].sum()) if not sheet2_like_df.empty else 0
+
+    total_row_df = pd.DataFrame(
+        [{"상품": "총합계", "상품명": "", "합계 : 환산": tot_환산, "합계 : 환산2": tot_환산2}]
+    )
+    display_sheet2_df = pd.concat([sheet2_like_df, total_row_df], ignore_index=True)
+
+    pm1, pm2, pm3 = st.columns(3)
+    pm1.metric("피벗 품목 수", f"{len(sheet2_like_df):,}종")
+    pm2.metric("합계 : 환산(정상)", f"{tot_환산:,}")
+    pm3.metric("합계 : 환산2(불량)", f"{tot_환산2:,}")
+
+    st.dataframe(display_sheet2_df, use_container_width=True, hide_index=True, height=440)
+
+    st.download_button(
+        label="📥 재고 피벗(Sheet2 동일) 엑셀 다운로드",
+        data=to_excel_bytes(display_sheet2_df, sheet_name="Sheet2_피벗"),
+        file_name="재고_피벗_Sheet2.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
 elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
     st.markdown(
         '<div class="section-title">🛡️ 출고/수주 대비 커버리지(DOH) 및 안전재고(Safety Stock) 알림'
@@ -1745,11 +1828,12 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
         "연간_재고회전율(ITO, 회)",
         "예상_결품일",
     ]
-    st.dataframe(filtered_scm[scm_cols], use_container_width=True, hide_index=True, height=340)
+    scm_nonzero_df = filtered_scm[filtered_scm["정상환산"] > 0].copy()
+    st.dataframe(scm_nonzero_df[scm_cols], use_container_width=True, hide_index=True, height=340)
 
     st.download_button(
         label="📥 SCM 커버리지(DOH)·안전재고·회전율 지표 엑셀 다운로드",
-        data=to_excel_bytes(filtered_scm[scm_cols], sheet_name="SCM_지표_알림"),
+        data=to_excel_bytes(scm_nonzero_df[scm_cols], sheet_name="SCM_지표_알림"),
         file_name="SCM_커버리지_DOH_안전재고_지표.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
