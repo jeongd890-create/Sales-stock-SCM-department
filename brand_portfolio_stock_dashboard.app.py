@@ -141,11 +141,29 @@ def evaluate_shelf_life(
         }
 
     today_d = ref_date or date.today()
+    if str(exp_val or "").strip().startswith("1899-12-29"):
+        return {
+            "잔여일수": "X",
+            "총수명일수": None,
+            "잔여비율(%)": None,
+            "유효일자_관리구분": "일자미기재",
+            "유효일자_관리대상": False,
+        }
+    exp_ts = pd.to_datetime(exp_val, errors="coerce")
+    if pd.isna(exp_ts):
+        return {
+            "잔여일수": None,
+            "총수명일수": None,
+            "잔여비율(%)": None,
+            "유효일자_관리구분": "일자미기재",
+            "유효일자_관리대상": False,
+        }
+
+    exp_d = exp_ts.date()
     mfg_ts = pd.to_datetime(mfg_val, errors="coerce")
     has_valid_mfg = pd.notna(mfg_ts) and mfg_ts.year >= 1950
 
     calc_exp_d = calc_three_year_expiry_from_mfg(mfg_val, shelf_life_years=shelf_life_years) if has_valid_mfg else None
-    exp_ts = pd.to_datetime(exp_val, errors="coerce")
 
     if calc_exp_d is not None:
         exp_d = calc_exp_d
@@ -395,6 +413,7 @@ def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFra
     exp_dt = pd.to_datetime(out["유효일자_raw"], errors="coerce")
     raw_exp_str = out["유효일자_raw"].astype(str).str.strip().replace({"None": "-", "nan": "-", "NaT": "-", "": "-"})
     out["유효일자"] = exp_dt.dt.strftime("%Y-%m-%d").fillna(raw_exp_str)
+    out.loc[out["유효일자"] == "1899-12-29", "유효일자"] = "X"
 
     excl_pattern = "|".join(re.escape(k) for k in EXCLUDED_KEYWORDS)
     excl_mask = out["상품명"].str.contains(excl_pattern, case=False, na=False)
@@ -1008,7 +1027,7 @@ calc_exp_dates = [
     for r in inv_merged.itertuples(index=False)
 ]
 for idx_i, d_exp in enumerate(calc_exp_dates):
-    if d_exp is not None:
+    if d_exp is not None and inv_merged.at[idx_i, "유효일자"] != "X":
         inv_merged.at[idx_i, "유효일자"] = d_exp.strftime("%Y-%m-%d")
 
 qty_metric = st.radio(
@@ -1062,11 +1081,11 @@ with v_col1:
         st.rerun()
 with v_col2:
     if st.button(
-        "📑 재고 피벗 (Sheet2 동일)",
-        type="primary" if st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)" else "secondary",
+        "📑 재고 파일 피벗",
+        type="primary" if st.session_state["active_tab"] == "📑 재고 파일 피벗" else "secondary",
         use_container_width=True,
     ):
-        st.session_state["active_tab"] = "📑 재고 피벗 (Sheet2 동일)"
+        st.session_state["active_tab"] = "📑 재고 파일 피벗"
         st.rerun()
 with v_col3:
     if st.button(
@@ -1431,8 +1450,8 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
         )
         st.dataframe(styled_fc, use_container_width=True, hide_index=True, height=260)
 
-elif st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)":
-    st.markdown('<div class="section-title">📑 재고 피벗 (첨부 재고파일 Sheet2 서식 동일 피벗)</div>', unsafe_allow_html=True)
+elif st.session_state["active_tab"] == "📑 재고 파일 피벗":
+    st.markdown('<div class="section-title">📑 재고 파일 피벗</div>', unsafe_allow_html=True)
 
     piv_grp = (
         inv_merged.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
@@ -1455,7 +1474,7 @@ elif st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)":
             key="piv_sheet2_brand_filter",
         )
     with pv_c2:
-        piv_hide_zero = st.checkbox("합계 : 환산 0 제외", value=False, key="piv_sheet2_hide_zero")
+        piv_hide_zero = st.checkbox("합계 : 환산 0 제외", value=True, key="piv_sheet2_hide_zero")
     with pv_c3:
         piv_search = st.text_input("상품코드 / 상품명 검색", placeholder="예: ME00421150, 스프레이...", key="piv_sheet2_search")
 
@@ -1492,10 +1511,82 @@ elif st.session_state["active_tab"] == "📑 재고 피벗 (Sheet2 동일)":
 
     st.dataframe(display_sheet2_df, use_container_width=True, hide_index=True, height=440)
 
+    def build_styled_pivot_excel(piv_df: pd.DataFrame) -> bytes:
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        buf = io.BytesIO()
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "재고 파일 피벗"
+
+        header_font = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
+        body_font = Font(name="맑은 고딕", size=10, bold=False, color="0F172A")
+        total_font = Font(name="맑은 고딕", size=10, bold=True, color="0F172A")
+
+        header_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+        total_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+
+        thin_side = Side(style="thin", color="CBD5E1")
+        med_top = Side(style="medium", color="475569")
+        double_bottom = Side(style="double", color="475569")
+
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+        total_border = Border(left=thin_side, right=thin_side, top=med_top, bottom=double_bottom)
+
+        cols_list = list(piv_df.columns)
+        ws.append(cols_list)
+
+        for c_idx in range(1, len(cols_list) + 1):
+            c_cell = ws.cell(row=1, column=c_idx)
+            c_cell.font = header_font
+            c_cell.fill = header_fill
+            c_cell.border = cell_border
+            c_cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        num_rows = len(piv_df)
+        for r_offset, row_tup in enumerate(piv_df.itertuples(index=False), start=2):
+            vals = list(row_tup)
+            ws.append(vals)
+            is_total_row = (str(vals[0]).strip() == "총합계") or (r_offset == num_rows + 1 and num_rows > 1)
+            for c_idx in range(1, len(cols_list) + 1):
+                cell_obj = ws.cell(row=r_offset, column=c_idx)
+                cell_obj.font = total_font if is_total_row else body_font
+                if is_total_row:
+                    cell_obj.fill = total_fill
+                    cell_obj.border = total_border
+                else:
+                    cell_obj.border = cell_border
+
+                if c_idx >= 3:
+                    cell_obj.number_format = "#,##0"
+                    cell_obj.alignment = Alignment(horizontal="right", vertical="center")
+                elif c_idx == 1:
+                    cell_obj.alignment = Alignment(horizontal="center" if is_total_row else "left", vertical="center")
+                else:
+                    cell_obj.alignment = Alignment(horizontal="left", vertical="center")
+
+        for c_idx in range(1, len(cols_list) + 1):
+            col_letter = get_column_letter(c_idx)
+            max_len = 0
+            for r_i in range(1, ws.max_row + 1):
+                v = ws.cell(row=r_i, column=c_idx).value
+                s_v = "" if v is None else str(v)
+                if c_idx >= 3 and isinstance(v, (int, float)):
+                    s_v = f"{int(round(v)):,}"
+                w_len = sum(2.0 if ord(ch) > 127 else 1.15 for ch in s_v)
+                if w_len > max_len:
+                    max_len = w_len
+            ws.column_dimensions[col_letter].width = max(min(max_len + 4.0, 65.0), 12.0)
+
+        ws.freeze_panes = "A2"
+        wb.save(buf)
+        return buf.getvalue()
+
     st.download_button(
-        label="📥 재고 피벗(Sheet2 동일) 엑셀 다운로드",
-        data=to_excel_bytes(display_sheet2_df, sheet_name="Sheet2_피벗"),
-        file_name="재고_피벗_Sheet2.xlsx",
+        label="📥 재고 파일 피벗 엑셀 다운로드",
+        data=build_styled_pivot_excel(display_sheet2_df),
+        file_name="재고_파일_피벗.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
@@ -1607,11 +1698,46 @@ elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
     )
 
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("🚨 위험 품목(로션변경 제외)", f"{danger_cnt:,}종")
-    m2.metric("⚠️ 주의 품목(발주검토 필요)", f"{caution_cnt:,}종")
-    m3.metric("🛡️ 안전재고 미달 품목", f"{ss_short_cnt:,}종")
-    m4.metric("🎯 평균 ROP 충족률", f"{avg_rop_fill:.1f}%")
-    m5.metric("🔄 평균 재고회전율(ITO)", f"{avg_ito:.2f}회/년")
+    with m1:
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
+            f"<div style='font-size:0.875rem;color:#334155;'>🚨 위험 품목(로션변경 제외)</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{danger_cnt:,}종"
+            f"<span class='half-formula'>기준: DOH &lt; {danger_days}일 또는 정상재고 &lt; 안전재고</span></div></div>",
+            unsafe_allow_html=True,
+        )
+    with m2:
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
+            f"<div style='font-size:0.875rem;color:#334155;'>⚠️ 주의 품목(발주검토 필요)</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{caution_cnt:,}종"
+            f"<span class='half-formula'>기준: {danger_days}일 ≤ DOH &lt; {import_lt_days + safety_days}일(LT+안전재고)</span></div></div>",
+            unsafe_allow_html=True,
+        )
+    with m3:
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
+            f"<div style='font-size:0.875rem;color:#334155;'>🛡️ 안전재고 미달 품목</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{ss_short_cnt:,}종"
+            f"<span class='half-formula'>기준: 정상재고 - 안전재고({safety_days}일분) &lt; 0 (로션변경 제외)</span></div></div>",
+            unsafe_allow_html=True,
+        )
+    with m4:
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
+            f"<div style='font-size:0.875rem;color:#334155;'>🎯 평균 ROP 충족률</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{avg_rop_fill:.1f}%"
+            f"<span class='half-formula'>기준: 일평균출고 &gt; 0 품목의 (정상재고÷ROP)×100 평균</span></div></div>",
+            unsafe_allow_html=True,
+        )
+    with m5:
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
+            f"<div style='font-size:0.875rem;color:#334155;'>🔄 평균 재고회전율(ITO)</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{avg_ito:.2f}회/년"
+            f"<span class='half-formula'>기준: ITO &gt; 0 품목의 (일평균출고×365÷정상재고) 평균</span></div></div>",
+            unsafe_allow_html=True,
+        )
 
     st.markdown('<div class="section-title">📉 수입입고 리드타임 고려 커버리지(DOH) 위험 수준 그래프</div>', unsafe_allow_html=True)
 
@@ -1863,9 +1989,11 @@ else:
         status_sort_order = {"유효일자 만료": 0, "유효일자 관리 필요": 1}
         sorted_by_status_df = exp_target_df.copy()
         sorted_by_status_df["_status_rank"] = sorted_by_status_df["유효일자_관리구분"].map(status_sort_order).fillna(9)
+        sorted_by_status_df["_rem_num"] = pd.to_numeric(sorted_by_status_df["잔여일수"], errors="coerce")
         sorted_by_status_df = sorted_by_status_df.sort_values(
-            by=["_status_rank", "잔여일수", "잔여비율(%)"],
+            by=["_status_rank", "_rem_num", "잔여비율(%)"],
             ascending=[True, True, True],
+            na_position="last",
         )
 
         available_exp_brands = (
@@ -1929,6 +2057,9 @@ else:
             )
             st.altair_chart(exp_chart, use_container_width=True)
             table_target_df = sorted_by_status_df.copy()
+
+        # 수정사항 1: 정상환산이 0이면 표에서 제외
+        table_target_df = table_target_df[pd.to_numeric(table_target_df["정상환산"], errors="coerce").fillna(0) > 0].copy()
 
         exp_cols = [
             "유효일자_관리구분",
