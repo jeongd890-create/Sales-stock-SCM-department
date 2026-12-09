@@ -852,7 +852,7 @@ if "selected_forecast_sku" not in st.session_state:
 top_l, top_r = st.columns([1.35, 1.15])
 with top_l:
     st.title("📦 브랜드 및 포트폴리오별 통합 재고 현황")
-    st.caption("브랜드/포트폴리오 세분화 · 부진재고 및 유효일자(제조일+3년, 부자재/사은품 제외) 관리 · 수입리드타임 기반 DOH·ROP·회전율 관리")
+    st.caption("브랜드/포트폴리오 세분화 · 부진재고 및 유효일자(제조일+3년, 부자재/사은품 제외) 관리 · sales stock 피벗 관리")
 
 with top_r:
     with st.container(border=True):
@@ -922,7 +922,7 @@ with up_c2:
         )
 
 if uploaded_inv is None:
-    st.info("👆 물류창고 재고파일을 업로드하면 재고 및 SCM 분석이 시작됩니다.")
+    st.info("👆 물류창고 재고파일을 업로드하면 재고 분석이 시작됩니다.")
     st.stop()
 
 try:
@@ -1008,27 +1008,11 @@ inv_merged["검수상태"] = inv_merged["검수상태"].fillna("해당없음")
 
 today_ref = date.today()
 shelf_eval_rows = [
-    evaluate_shelf_life(
-        r.제조일자_raw,
-        r.유효일자_raw,
-        brand_name=r.브랜드,
-        ref_date=today_ref,
-        shelf_life_years=3,
-    )
+    evaluate_shelf_life(r.제조일자_raw, r.유효일자_raw, ref_date=today_ref, shelf_life_years=3)
     for r in inv_merged.itertuples(index=False)
 ]
 shelf_eval_df = pd.DataFrame(shelf_eval_rows, index=inv_merged.index)
 inv_merged = pd.concat([inv_merged, shelf_eval_df], axis=1)
-
-calc_exp_dates = [
-    calc_three_year_expiry_from_mfg(r.제조일자_raw, shelf_life_years=3)
-    if r.브랜드 not in {"부자재", "사은품"}
-    else None
-    for r in inv_merged.itertuples(index=False)
-]
-for idx_i, d_exp in enumerate(calc_exp_dates):
-    if d_exp is not None and inv_merged.at[idx_i, "유효일자"] != "X":
-        inv_merged.at[idx_i, "유효일자"] = d_exp.strftime("%Y-%m-%d")
 
 qty_metric = st.radio(
     "수량 기준 선택",
@@ -1042,7 +1026,7 @@ qty_metric = st.radio(
 )
 
 exp_manage_qty = int(
-    inv_merged[(inv_merged["유효일자_관리대상"]) & (~inv_merged["브랜드"].isin(["부자재", "사은품"]))][qty_metric].sum()
+    inv_merged[(inv_merged["유효일자_관리대상"]) & (inv_merged["브랜드"] != "부자재")][qty_metric].sum()
 )
 
 k1, k2, k3, k4, k5 = st.columns(5)
@@ -1050,7 +1034,7 @@ k1.metric("선택 기준 총 재고 (EA)", f"{int(inv_merged[qty_metric].sum()):
 k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_metric].sum()):,}")
 k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
 k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
-k5.metric("⏳ 유효일자 관리(부자재·사은품 제외)", f"{exp_manage_qty:,}")
+k5.metric("⏳ 유효일자 관리(부자재 제외)", f"{exp_manage_qty:,}")
 
 sku_qty = inv_merged.groupby("상품", as_index=False)[["정상환산", "불량환산", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
@@ -1070,7 +1054,7 @@ else:
     sku_view["일평균_출고량"] = (sku_view["정상환산"] / 30.0).round(2)
     sku_view["월예상_출고량"] = sku_view["정상환산"].round(0)
 
-v_col1, v_col2, v_col3, v_col4 = st.columns([1, 1, 1, 1])
+v_col1, v_col2, v_col3 = st.columns([1, 1, 1])
 with v_col1:
     if st.button(
         "📊 브랜드 · 포트폴리오 현황 & 매핑 수정",
@@ -1081,21 +1065,13 @@ with v_col1:
         st.rerun()
 with v_col2:
     if st.button(
-        "📑 재고 파일 피벗",
-        type="primary" if st.session_state["active_tab"] == "📑 재고 파일 피벗" else "secondary",
+        "📑 sales stock",
+        type="primary" if st.session_state["active_tab"] == "📑 sales stock" else "secondary",
         use_container_width=True,
     ):
-        st.session_state["active_tab"] = "📑 재고 파일 피벗"
+        st.session_state["active_tab"] = "📑 sales stock"
         st.rerun()
 with v_col3:
-    if st.button(
-        "🛡️ SCM 팔로우업: DOH & 안전재고 알림",
-        type="primary" if st.session_state["active_tab"] == "🛡️ SCM 팔로우업" else "secondary",
-        use_container_width=True,
-    ):
-        st.session_state["active_tab"] = "🛡️ SCM 팔로우업"
-        st.rerun()
-with v_col4:
     if st.button(
         "⏳ 부진재고 및 유효일자 관리 재고",
         type="primary" if st.session_state["active_tab"] == "⏳ 부진재고 및 유효일자 관리 재고" else "secondary",
@@ -1103,6 +1079,9 @@ with v_col4:
     ):
         st.session_state["active_tab"] = "⏳ 부진재고 및 유효일자 관리 재고"
         st.rerun()
+
+if st.session_state["active_tab"] not in {"📊 브랜드·포트폴리오 현황", "📑 sales stock", "⏳ 부진재고 및 유효일자 관리 재고"}:
+    st.session_state["active_tab"] = "📊 브랜드·포트폴리오 현황"
 
 if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
     unassigned_sku_cnt = int((sku_view["브랜드"] == "미분류").sum())
@@ -1136,7 +1115,7 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
             use_container_width=True,
             hide_index=True,
             height=240,
-            key="sku_brand_editor_v16",
+            key="sku_brand_editor_v13",
         )
 
         changed_pairs = {}
@@ -1450,11 +1429,15 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
         )
         st.dataframe(styled_fc, use_container_width=True, hide_index=True, height=260)
 
-elif st.session_state["active_tab"] == "📑 재고 파일 피벗":
-    st.markdown('<div class="section-title">📑 재고 파일 피벗</div>', unsafe_allow_html=True)
+elif st.session_state["active_tab"] == "📑 sales stock":
+    st.markdown('<div class="section-title">📑 sales stock</div>', unsafe_allow_html=True)
+
+    sales_stock_base = inv_merged[
+        ~inv_merged["셀"].astype(str).str.strip().str.lower().str.startswith("rr", na=False)
+    ].copy()
 
     piv_grp = (
-        inv_merged.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
+        sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
         .agg(
             합계_환산=("정상환산", "sum"),
             합계_환산2=("불량환산", "sum"),
@@ -1518,7 +1501,7 @@ elif st.session_state["active_tab"] == "📑 재고 파일 피벗":
         buf = io.BytesIO()
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.title = "재고 파일 피벗"
+        ws.title = "sales stock"
 
         header_font = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
         body_font = Font(name="맑은 고딕", size=10, bold=False, color="0F172A")
@@ -1584,383 +1567,9 @@ elif st.session_state["active_tab"] == "📑 재고 파일 피벗":
         return buf.getvalue()
 
     st.download_button(
-        label="📥 재고 파일 피벗 엑셀 다운로드",
+        label="📥 sales stock 엑셀 다운로드",
         data=build_styled_pivot_excel(display_sheet2_df),
-        file_name="재고_파일_피벗.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
-elif st.session_state["active_tab"] == "🛡️ SCM 팔로우업":
-    st.markdown(
-        '<div class="section-title">🛡️ 출고/수주 대비 커버리지(DOH) 및 안전재고(Safety Stock) 알림'
-        '<span class="small-note">[DOH = 재고파일 정상수량÷출고파일 일평균출고 | 안전재고 = 일평균출고×안전재고일수 | ROP = 일평균출고×(수입LT+안전재고일수)]</span></div>',
-        unsafe_allow_html=True,
-    )
-
-    if outbound_df is None:
-        st.info(
-            "💡 현재 '일일출고 현황' 파일이 미업로드 상태입니다. 상단 **2. '일일출고 현황' 파일 업로드**에 출고 데이터를 올리면 "
-            "실출고 기준으로 DOH, ROP 충족률, 연간 재고회전율(ITO), 예상 결품일이 산출됩니다."
-        )
-
-    p_c1, p_c2, p_c3 = st.columns(3)
-    with p_c1:
-        import_lt_days = st.slider(
-            "수입입고 리드타임(Lead Time, 일)",
-            min_value=30,
-            max_value=180,
-            value=90,
-            step=5,
-        )
-    with p_c2:
-        safety_days = st.slider(
-            "안전재고 기준 일수(Safety Stock Days, 일)",
-            min_value=7,
-            max_value=90,
-            value=30,
-            step=5,
-        )
-    with p_c3:
-        danger_days = st.slider(
-            "위험 커버리지 기준(일 미만)",
-            min_value=15,
-            max_value=120,
-            value=60,
-            step=5,
-        )
-
-    scm_df = sku_view.copy()
-    scm_df["안전재고_수량(EA)"] = (scm_df["일평균_출고량"] * float(safety_days)).round(0)
-    scm_df["발주점(ROP, EA)"] = (scm_df["일평균_출고량"] * float(import_lt_days + safety_days)).round(0)
-    scm_df["커버리지(DOH, 일)"] = scm_df.apply(
-        lambda r: round(r["정상환산"] / r["일평균_출고량"], 1)
-        if r["일평균_출고량"] > 0
-        else (999.0 if r["정상환산"] > 0 else 0.0),
-        axis=1,
-    )
-    scm_df["안전재고_과부족(EA)"] = (scm_df["정상환산"] - scm_df["안전재고_수량(EA)"]).round(0)
-    scm_df["ROP_충족률(%)"] = scm_df.apply(
-        lambda r: round((r["정상환산"] / r["발주점(ROP, EA)"]) * 100.0, 1)
-        if r["발주점(ROP, EA)"] > 0
-        else (100.0 if r["정상환산"] > 0 else 0.0),
-        axis=1,
-    )
-    scm_df["연간_재고회전율(ITO, 회)"] = scm_df.apply(
-        lambda r: round((r["일평균_출고량"] * 365.0) / r["정상환산"], 2)
-        if r["정상환산"] > 0 and r["일평균_출고량"] > 0
-        else 0.0,
-        axis=1,
-    )
-    scm_df["안전재고_여유일수(일)"] = (scm_df["커버리지(DOH, 일)"] - float(safety_days)).round(1)
-
-    base_today = date.today()
-
-    def _stockout_date_str(r):
-        if r["일평균_출고량"] <= 0:
-            return "-"
-        if r["정상환산"] <= 0:
-            return "즉시결품"
-        days_left = int(r["정상환산"] // r["일평균_출고량"])
-        if days_left > 730:
-            return "2년 이상"
-        return (base_today + timedelta(days=days_left)).strftime("%Y-%m-%d")
-
-    scm_df["예상_결품일"] = scm_df.apply(_stockout_date_str, axis=1)
-
-    def _doh_status(r):
-        if is_migrated_lotion_code(r["상품"]):
-            return "⚪ 로션코드변경_제외"
-        if r["일평균_출고량"] <= 0:
-            return "🟢 출고없음(재고확인)"
-        doh = r["커버리지(DOH, 일)"]
-        if doh < danger_days or r["정상환산"] < r["안전재고_수량(EA)"]:
-            return "🚨 위험(수입리드타임 대비 부족)"
-        if doh < (import_lt_days + safety_days):
-            return "⚠️ 주의(발주검토 필요)"
-        return "✅ 안정(리드타임 확보)"
-
-    scm_df["SCM_알림상태"] = scm_df.apply(_doh_status, axis=1)
-
-    danger_cnt = int((scm_df["SCM_알림상태"] == "🚨 위험(수입리드타임 대비 부족)").sum())
-    caution_cnt = int((scm_df["SCM_알림상태"] == "⚠️ 주의(발주검토 필요)").sum())
-    ss_short_cnt = int(
-        ((~scm_df["상품"].apply(is_migrated_lotion_code)) & (scm_df["안전재고_과부족(EA)"] < 0)).sum()
-    )
-    avg_ito = (
-        round(float(scm_df[scm_df["연간_재고회전율(ITO, 회)"] > 0]["연간_재고회전율(ITO, 회)"].mean()), 2)
-        if (scm_df["연간_재고회전율(ITO, 회)"] > 0).any()
-        else 0.0
-    )
-    avg_rop_fill = (
-        round(float(scm_df[scm_df["일평균_출고량"] > 0]["ROP_충족률(%)"].mean()), 1)
-        if (scm_df["일평균_출고량"] > 0).any()
-        else 0.0
-    )
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    with m1:
-        st.markdown(
-            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-            f"<div style='font-size:0.875rem;color:#334155;'>🚨 위험 품목(로션변경 제외)</div>"
-            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{danger_cnt:,}종"
-            f"<span class='half-formula'>기준: DOH &lt; {danger_days}일 또는 정상재고 &lt; 안전재고</span></div></div>",
-            unsafe_allow_html=True,
-        )
-    with m2:
-        st.markdown(
-            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-            f"<div style='font-size:0.875rem;color:#334155;'>⚠️ 주의 품목(발주검토 필요)</div>"
-            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{caution_cnt:,}종"
-            f"<span class='half-formula'>기준: {danger_days}일 ≤ DOH &lt; {import_lt_days + safety_days}일(LT+안전재고)</span></div></div>",
-            unsafe_allow_html=True,
-        )
-    with m3:
-        st.markdown(
-            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-            f"<div style='font-size:0.875rem;color:#334155;'>🛡️ 안전재고 미달 품목</div>"
-            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{ss_short_cnt:,}종"
-            f"<span class='half-formula'>기준: 정상재고 - 안전재고({safety_days}일분) &lt; 0 (로션변경 제외)</span></div></div>",
-            unsafe_allow_html=True,
-        )
-    with m4:
-        st.markdown(
-            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-            f"<div style='font-size:0.875rem;color:#334155;'>🎯 평균 ROP 충족률</div>"
-            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{avg_rop_fill:.1f}%"
-            f"<span class='half-formula'>기준: 일평균출고 &gt; 0 품목의 (정상재고÷ROP)×100 평균</span></div></div>",
-            unsafe_allow_html=True,
-        )
-    with m5:
-        st.markdown(
-            f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-            f"<div style='font-size:0.875rem;color:#334155;'>🔄 평균 재고회전율(ITO)</div>"
-            f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{avg_ito:.2f}회/년"
-            f"<span class='half-formula'>기준: ITO &gt; 0 품목의 (일평균출고×365÷정상재고) 평균</span></div></div>",
-            unsafe_allow_html=True,
-        )
-
-    st.markdown('<div class="section-title">📉 수입입고 리드타임 고려 커버리지(DOH) 위험 수준 그래프</div>', unsafe_allow_html=True)
-
-    f_col1, f_col2, f_col3 = st.columns([1.4, 1.4, 1.2])
-    with f_col1:
-        filter_status = st.multiselect(
-            "알림 상태 필터",
-            options=[
-                "🚨 위험(수입리드타임 대비 부족)",
-                "⚠️ 주의(발주검토 필요)",
-                "✅ 안정(리드타임 확보)",
-                "🟢 출고없음(재고확인)",
-            ],
-            default=["🚨 위험(수입리드타임 대비 부족)", "⚠️ 주의(발주검토 필요)"],
-            key="scm_alert_filter_top",
-        )
-    with f_col2:
-        code_candidates = (
-            scm_df[scm_df["SCM_알림상태"].isin(filter_status)]["상품"].tolist()
-            if filter_status
-            else scm_df["상품"].tolist()
-        )
-        if not code_candidates:
-            code_candidates = scm_df["상품"].tolist()
-        picked_me_graph = st.selectbox(
-            "ME코드(상품코드) 선택 (선택 코드 1개 그래프 조회)",
-            options=["전체(상위 25개)"] + code_candidates,
-            index=0,
-            key="scm_single_me_selector",
-        )
-    with f_col3:
-        chart_metric_mode = st.selectbox(
-            "보조 지표 보기",
-            options=["DOH vs 리드타임/위험선", "ROP 충족률(%) & 안전재고 여유일수"],
-            index=0,
-            key="scm_metric_mode_selector",
-        )
-
-    filtered_scm = scm_df[scm_df["SCM_알림상태"].isin(filter_status)] if filter_status else scm_df
-    filtered_scm = filtered_scm.sort_values(by=["커버리지(DOH, 일)", "안전재고_과부족(EA)"], ascending=[True, True])
-
-    out_denom_days = int(outbound_info["denom_days"]) if outbound_info else 30
-
-    if picked_me_graph == "전체(상위 25개)":
-        g_df = filtered_scm[filtered_scm["일평균_출고량"] > 0].head(25).copy()
-        if g_df.empty:
-            g_df = filtered_scm.head(25).copy()
-        g_df["DOH_표시(일)"] = g_df["커버리지(DOH, 일)"].clip(upper=365.0)
-        g_df["위험기준선(일)"] = float(danger_days)
-        g_df["수입리드타임선(일)"] = float(import_lt_days)
-
-        if chart_metric_mode == "DOH vs 리드타임/위험선":
-            melted = g_df.melt(
-                id_vars=["상품", "상품명", "SCM_알림상태"],
-                value_vars=["DOH_표시(일)", "위험기준선(일)", "수입리드타임선(일)"],
-                var_name="구분",
-                value_name="일수",
-            )
-            doh_chart = (
-                alt.Chart(melted)
-                .mark_line(point=True)
-                .encode(
-                    x=alt.X("상품:N", sort=g_df["상품"].tolist(), title="ME코드(상품코드)"),
-                    y=alt.Y("일수:Q", title="일수(Days)"),
-                    color=alt.Color("구분:N", title="지표 구분"),
-                    tooltip=[
-                        alt.Tooltip("상품:N", title="ME코드"),
-                        alt.Tooltip("상품명:N", title="제품명"),
-                        alt.Tooltip("SCM_알림상태:N", title="알림상태"),
-                        alt.Tooltip("구분:N", title="구분"),
-                        alt.Tooltip("일수:Q", title="일수", format=".1f"),
-                    ],
-                )
-                .properties(height=340)
-            )
-            st.altair_chart(doh_chart, use_container_width=True)
-        else:
-            aux_melted = g_df.melt(
-                id_vars=["상품", "상품명", "SCM_알림상태"],
-                value_vars=["ROP_충족률(%)", "안전재고_여유일수(일)"],
-                var_name="보조지표",
-                value_name="값",
-            )
-            rop_chart = (
-                alt.Chart(aux_melted)
-                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-                .encode(
-                    x=alt.X("상품:N", sort=g_df["상품"].tolist(), title="ME코드(상품코드)"),
-                    y=alt.Y("값:Q", title="ROP 충족률(%) / 안전재고 여유일수(일)"),
-                    color=alt.Color("보조지표:N", title="보조 지표"),
-                    xOffset="보조지표:N",
-                    tooltip=[
-                        alt.Tooltip("상품:N", title="ME코드"),
-                        alt.Tooltip("상품명:N", title="제품명"),
-                        alt.Tooltip("SCM_알림상태:N", title="알림상태"),
-                        alt.Tooltip("보조지표:N", title="보조 지표"),
-                        alt.Tooltip("값:Q", title="값", format=".1f"),
-                    ],
-                )
-                .properties(height=340)
-            )
-            st.altair_chart(rop_chart, use_container_width=True)
-    else:
-        one_row = scm_df[scm_df["상품"] == picked_me_graph].iloc[0]
-        s_c1, s_c2, s_c3, s_c4 = st.columns(4)
-
-        with s_c1:
-            st.markdown(
-                f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-                f"<div style='font-size:0.875rem;color:#334155;'>커버리지(DOH)</div>"
-                f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['커버리지(DOH, 일)']} 일"
-                f"<span class='half-formula'>의미: 현재 정상재고가 일평균 출고 속도로 며칠 버틸 수 있는지 나타냄<br>"
-                f"산출: [재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']} ({out_denom_days}일 기준)]</span></div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s_c2:
-            st.markdown(
-                f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-                f"<div style='font-size:0.875rem;color:#334155;'>ROP 충족률</div>"
-                f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['ROP_충족률(%)']} %"
-                f"<span class='half-formula'>의미: 수입 리드타임+안전재고 확보 기준(발주점) 대비 현재 재고 수준<br>"
-                f"산출: [재고파일 정상수량 {int(one_row['정상환산']):,} ÷ ROP {int(one_row['발주점(ROP, EA)']):,} ({one_row['일평균_출고량']}×({import_lt_days}+{safety_days}일))]</span></div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s_c3:
-            st.markdown(
-                f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-                f"<div style='font-size:0.875rem;color:#334155;'>연간 재고회전율(ITO)</div>"
-                f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['연간_재고회전율(ITO, 회)']} 회"
-                f"<span class='half-formula'>의미: 현재 재고가 1년 동안 출고로 몇 번 회전(소진·보충)되는지 나타냄<br>"
-                f"산출: [(출고파일 일평균 {one_row['일평균_출고량']} × 365일) ÷ 재고파일 정상수량 {int(one_row['정상환산']):,}]</span></div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s_c4:
-            st.markdown(
-                f"<div style='background:#f8fafc;border:1px solid #e2e8f0;padding:12px 16px;border-radius:10px;'>"
-                f"<div style='font-size:0.875rem;color:#334155;'>예상 결품일</div>"
-                f"<div style='font-size:1.5rem;font-weight:700;color:#0f172a;'>{one_row['예상_결품일']}"
-                f"<span class='half-formula'>의미: 추가 입고가 없을 때 현재 출고 속도로 재고가 소진되는 예상 날짜<br>"
-                f"산출: [오늘({base_today.strftime('%Y-%m-%d')}) + (재고파일 정상수량 {int(one_row['정상환산']):,} ÷ 출고파일 일평균 {one_row['일평균_출고량']})]</span></div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-
-        if chart_metric_mode == "DOH vs 리드타임/위험선":
-            one_df = pd.DataFrame(
-                {
-                    "항목": ["현재 DOH(일)", "안전재고 기준(일)", "위험기준선(일)", "수입리드타임(일)"],
-                    "일수": [
-                        float(one_row["커버리지(DOH, 일)"]),
-                        float(safety_days),
-                        float(danger_days),
-                        float(import_lt_days),
-                    ],
-                }
-            )
-            single_chart = (
-                alt.Chart(one_df)
-                .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
-                .encode(
-                    x=alt.X("항목:N", sort=None, title="기준 항목"),
-                    y=alt.Y("일수:Q", title="일수(Days)"),
-                    color=alt.Color("항목:N", legend=None),
-                    tooltip=[
-                        alt.Tooltip("항목:N", title="항목"),
-                        alt.Tooltip("일수:Q", title="일수(Days)", format=".1f"),
-                    ],
-                )
-                .properties(height=300)
-            )
-        else:
-            aux_one_df = pd.DataFrame(
-                {
-                    "항목": ["ROP 충족률(%)", "안전재고 여유일수(일)"],
-                    "값": [
-                        float(one_row["ROP_충족률(%)"]),
-                        float(one_row["안전재고_여유일수(일)"]),
-                    ],
-                }
-            )
-            single_chart = (
-                alt.Chart(aux_one_df)
-                .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
-                .encode(
-                    x=alt.X("항목:N", sort=None, title="보조 지표 항목"),
-                    y=alt.Y("값:Q", title="ROP 충족률(%) / 안전재고 여유일수(일)"),
-                    color=alt.Color("항목:N", legend=None),
-                    tooltip=[
-                        alt.Tooltip("항목:N", title="항목"),
-                        alt.Tooltip("값:Q", title="값", format=".1f"),
-                    ],
-                )
-                .properties(height=300)
-            )
-        st.altair_chart(single_chart, use_container_width=True)
-
-    st.markdown('<div class="section-title">📋 SCM 재고 건전성 및 발주·결품 관리 지표</div>', unsafe_allow_html=True)
-    scm_cols = [
-        "SCM_알림상태",
-        "상품",
-        "상품명",
-        "브랜드",
-        "정상환산",
-        "일평균_출고량",
-        "월예상_출고량",
-        "커버리지(DOH, 일)",
-        "안전재고_수량(EA)",
-        "안전재고_여유일수(일)",
-        "발주점(ROP, EA)",
-        "ROP_충족률(%)",
-        "연간_재고회전율(ITO, 회)",
-        "예상_결품일",
-    ]
-    scm_nonzero_df = filtered_scm[filtered_scm["정상환산"] > 0].copy()
-    st.dataframe(scm_nonzero_df[scm_cols], use_container_width=True, hide_index=True, height=340)
-
-    st.download_button(
-        label="📥 SCM 커버리지(DOH)·안전재고·회전율 지표 엑셀 다운로드",
-        data=to_excel_bytes(scm_nonzero_df[scm_cols], sheet_name="SCM_지표_알림"),
-        file_name="SCM_커버리지_DOH_안전재고_지표.xlsx",
+        file_name="sales_stock.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
@@ -2058,7 +1667,6 @@ else:
             st.altair_chart(exp_chart, use_container_width=True)
             table_target_df = sorted_by_status_df.copy()
 
-        # 수정사항 1: 정상환산이 0이면 표에서 제외
         table_target_df = table_target_df[pd.to_numeric(table_target_df["정상환산"], errors="coerce").fillna(0) > 0].copy()
 
         exp_cols = [
