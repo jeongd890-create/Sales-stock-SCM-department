@@ -1,0 +1,32 @@
+-- 1. 임가공 출고 / 입고 / 미입고 흐름 테이블
+create table if not exists public.subcontract_logs (
+    id bigserial primary key,
+    work_date date not null default current_date,
+    vendor_name text not null,
+    sku_code text not null,
+    sku_name text default '',
+    outbound_qty numeric not null default 0,
+    inbound_qty numeric not null default 0,
+    unreceived_qty numeric generated always as (greatest(outbound_qty - inbound_qty, 0)) stored,
+    status text not null default '진행중',
+    memo text default '',
+    updated_at timestamptz not null default now()
+);
+
+-- 2. 재고파일에 보이지 않는 재고 관리 테이블
+create table if not exists public.unseen_stock_items (
+    id bigserial primary key,
+    sku_code text not null,
+    sku_name text default '',
+    brand text default '미분류',
+    location_note text default '재고파일 미반영',
+    lot_no text default '-',
+    expiry_date text default '-',
+    normal_qty numeric not null default 0,
+    defect_qty numeric not null default 0,
+    memo text default '',
+    updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_subcontract_logs_sku on public.subcontract_logs (sku_code);
+create index if not exists idx_unseen_stock_sku on public.unseen_stock_items (sku_code);
