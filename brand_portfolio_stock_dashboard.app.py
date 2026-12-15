@@ -53,7 +53,21 @@ st.markdown(
 
 DEFAULT_MASTER_FILE = "브랜드_제품코드_마스터.xlsx"
 FALLBACK_MASTER_FILE = "통합 문서1.xlsx"
+DEFAULT_OUTBOUND_FILE = "일일출고 현황 (1).xlsx"
+FALLBACK_OUTBOUND_FILE = "일일출고 현황.xlsx"
 NEW_SKU_TEMPLATE_FILE = "신규_제품코드_등록양식.xlsx"
+
+
+def resolve_default_outbound_path() -> str | None:
+    for candidate in (DEFAULT_OUTBOUND_FILE, FALLBACK_OUTBOUND_FILE):
+        if os.path.exists(candidate):
+            return candidate
+    for fname in sorted(os.listdir(".")):
+        if fname.startswith("일일출고 현황") and fname.lower().endswith((".xlsx", ".xls", ".csv")):
+            return fname
+    return None
+
+
 EXCLUDED_KEYWORDS = ("겔", "베르가못", "플라스타", "플라스마")
 GIFT_KEYWORDS = ("증정용", "증정", "사은품", "기프트", "gift", "샘플", "sample", "견본")
 
@@ -919,24 +933,25 @@ with top_r:
                     st.success(f"신규 제품코드 '{clean_c}' ({new_brand})가 즉시 연동되었습니다.")
                     st.rerun()
 
-up_c1, up_c2 = st.columns(2)
+default_out_path = resolve_default_outbound_path()
+up_c1, up_c2 = st.columns([1.45, 1.05])
 with up_c1:
     with st.container(border=True):
         uploaded_inv = st.file_uploader(
-            "📂 1. 물류창고 재고파일 업로드",
+            "📂 물류창고 재고파일 업로드 (재고파일만 업로드하면 고정된 일일출고 현황과 자동 연동됩니다)",
             type=["xlsx", "csv"],
             key="uploader_inv_main",
         )
 with up_c2:
     with st.container(border=True):
-        uploaded_out = st.file_uploader(
-            "🚚 2. '일일출고 현황' 파일 업로드",
-            type=["xlsx", "xls", "csv"],
-            key="uploader_outbound_main",
-        )
+        st.markdown("**🚚 고정 연동 '일일출고 현황' 파일**")
+        if default_out_path:
+            st.success(f"고정 파일 자동 로드: `{default_out_path}` (월별 업데이트 반영)")
+        else:
+            st.warning(f"저장소에 `{DEFAULT_OUTBOUND_FILE}` 파일이 없습니다. 월별 업데이트 파일을 저장소에 올려주세요.")
 
 if uploaded_inv is None:
-    st.info("👆 물류창고 재고파일을 업로드하면 재고 분석이 시작됩니다.")
+    st.info("👆 물류창고 재고파일을 업로드하면 고정된 '일일출고 현황'과 자동 연동되어 분석이 시작됩니다.")
     st.stop()
 
 try:
@@ -972,11 +987,13 @@ if st.session_state["custom_skus"]:
 outbound_df = None
 monthly_hist_df = pd.DataFrame(columns=["상품", "연월", "출고수량"])
 outbound_info = None
-if uploaded_out is not None:
+if default_out_path and os.path.exists(default_out_path):
     try:
-        outbound_df, monthly_hist_df, outbound_info = parse_outbound_bytes(uploaded_out.getvalue(), uploaded_out.name)
+        with open(default_out_path, "rb") as f_out:
+            out_bytes = f_out.read()
+        outbound_df, monthly_hist_df, outbound_info = parse_outbound_bytes(out_bytes, os.path.basename(default_out_path))
     except Exception as e:
-        st.warning(f"⚠️ '일일출고 현황' 파일 파싱 중 참고사항: {e}")
+        st.warning(f"⚠️ 고정된 '일일출고 현황'({default_out_path}) 파일 파싱 중 참고사항: {e}")
 
 st.success(
     f"✅ {meta['source_label']} 로드 완료 | 전체 {meta['raw_total_rows']:,}건 중 제외({', '.join(EXCLUDED_KEYWORDS)}) {meta['excluded_rows']:,}건 "
@@ -1051,7 +1068,7 @@ k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][q
 k5.metric("⏳ 유효일자 관리(부자재 제외)", f"{exp_manage_qty:,}")
 st.markdown(
     "<div style='font-size:0.78rem;color:#64748b;margin-top:-6px;margin-bottom:8px;'>"
-    "📌 <b>단종 예상 재고 기준</b>: '일일출고 현황' 업로드 시 ME코드 품목 중 최근 6개월(기준일-6개월) 내 출고 이력이 없는 품목 자동 분류 "
+    "📌 <b>단종 예상 재고 기준</b>: 고정된 '일일출고 현황' 기준 ME코드 품목 중 최근 6개월(기준일-6개월) 내 출고 이력이 없는 품목 자동 분류 "
     "(부자재·사은품 제외, 로션 변경코드 합산 반영)"
     "</div>",
     unsafe_allow_html=True,
@@ -1477,7 +1494,7 @@ elif st.session_state["active_tab"] == "📑 sales stock":
             sales_stock_base = sales_stock_base.iloc[0:0].copy()
             st.info("ℹ️ 일일출고 현황 파일에서 A열 '구분'에 '매출'로 잡힌 K열 제품코드가 없습니다.")
     else:
-        st.info("💡 '일일출고 현황' 파일을 업로드하면 A열 '구분=매출' 건의 K열 제품코드 재고만 필터링되어 표시됩니다.")
+        st.info("⚠️ 저장소에 고정된 '일일출고 현황' 파일이 연결되어 있지 않아 전체 재고를 기준으로 표시합니다.")
 
     piv_grp = (
         sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
