@@ -512,6 +512,19 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
         num_cols = [c for c in df.columns if c != code_col and pd.api.types.is_numeric_dtype(df[c])]
         qty_col = num_cols[0] if num_cols else df.columns[-1]
 
+    a_col = df.columns[0] if len(df.columns) >= 1 else div_col
+    k_col = df.columns[10] if len(df.columns) >= 11 else code_col
+
+    raw_div_series = df[a_col].fillna("").astype(str).str.strip() if a_col else pd.Series("", index=df.index)
+    sales_a_mask = raw_div_series.str.contains("매출", case=False, na=False)
+    sales_k_codes = set()
+    if k_col:
+        k_series = df.loc[sales_a_mask, k_col].dropna().astype(str).str.strip()
+        for kc in k_series:
+            if kc and kc.lower() != "nan":
+                sales_k_codes.add(kc)
+                sales_k_codes.add(map_lotion_code(kc))
+
     cleaned = pd.DataFrame(
         {
             "원본상품": df[code_col].astype(str).str.strip(),
@@ -597,6 +610,7 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
         "date_col": date_col or "Date/일자열 없음",
         "qty_col": qty_col,
         "active_6m_codes": tuple(sorted(active_6m_codes)),
+        "sales_k_codes": tuple(sorted(sales_k_codes)),
         "has_outbound": True,
     }
     return sku_outbound, monthly_hist, info
@@ -1035,6 +1049,13 @@ k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_met
 k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
 k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
 k5.metric("⏳ 유효일자 관리(부자재 제외)", f"{exp_manage_qty:,}")
+st.markdown(
+    "<div style='font-size:0.78rem;color:#64748b;margin-top:-6px;margin-bottom:8px;'>"
+    "📌 <b>단종 예상 재고 기준</b>: '일일출고 현황' 업로드 시 ME코드 품목 중 최근 6개월(기준일-6개월) 내 출고 이력이 없는 품목 자동 분류 "
+    "(부자재·사은품 제외, 로션 변경코드 합산 반영)"
+    "</div>",
+    unsafe_allow_html=True,
+)
 
 sku_qty = inv_merged.groupby("상품", as_index=False)[["정상환산", "불량환산", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
@@ -1162,8 +1183,13 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
         target_col = b_cols[i % len(b_cols)]
         b_val = int(brand_sum.loc[brand_sum["브랜드"] == b_name, qty_metric].values[0])
         is_sel = st.session_state["selected_brand"] == b_name
+        btn_label = (
+            f"{'✅ ' if is_sel else ''}{b_name} ({b_val:,}) · 기준: 최근6개월 출고없음"
+            if b_name == "단종 예상 재고"
+            else f"{'✅ ' if is_sel else ''}{b_name} ({b_val:,})"
+        )
         if target_col.button(
-            f"{'✅ ' if is_sel else ''}{b_name} ({b_val:,})",
+            btn_label,
             key=f"sel_b_{b_name}",
             type="primary" if is_sel else "secondary",
             use_container_width=True,
@@ -1436,6 +1462,22 @@ elif st.session_state["active_tab"] == "📑 sales stock":
         ~inv_merged["셀"].astype(str).str.strip().str.lower().str.startswith("rr", na=False)
     ].copy()
 
+    if outbound_info is not None:
+        allowed_k_set = set(outbound_info.get("sales_k_codes", ()))
+        if allowed_k_set:
+            sales_stock_base = sales_stock_base[
+                sales_stock_base["상품"].astype(str).str.strip().isin(allowed_k_set)
+                | sales_stock_base["상품"].astype(str).str.strip().apply(map_lotion_code).isin(allowed_k_set)
+            ].copy()
+            st.caption(
+                f"📌 일일출고 현황 A열 '구분=매출' 건의 K열 제품코드({len(allowed_k_set):,}종 매핑 기준) 재고만 표시 중입니다."
+            )
+        else:
+            sales_stock_base = sales_stock_base.iloc[0:0].copy()
+            st.info("ℹ️ 일일출고 현황 파일에서 A열 '구분'에 '매출'로 잡힌 K열 제품코드가 없습니다.")
+    else:
+        st.info("💡 '일일출고 현황' 파일을 업로드하면 A열 '구분=매출' 건의 K열 제품코드 재고만 필터링되어 표시됩니다.")
+
     piv_grp = (
         sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
         .agg(
@@ -1567,7 +1609,7 @@ elif st.session_state["active_tab"] == "📑 sales stock":
         return buf.getvalue()
 
     st.download_button(
-        label="📥 sales stock 엑셀 다운로드",
+        label="📥 재고 파일 피벗 엑셀 다운로드",
         data=build_styled_pivot_excel(display_sheet2_df),
         file_name="sales_stock.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
