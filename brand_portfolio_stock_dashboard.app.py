@@ -32,6 +32,20 @@ st.markdown(
         border-left: 4px solid #2563eb;
         padding-left: 10px;
     }
+    .small-note {
+        font-size: 0.72rem;
+        color: #64748b;
+        font-weight: 400;
+        margin-left: 8px;
+    }
+    .half-formula {
+        font-size: 0.55em;
+        color: #64748b;
+        font-weight: 400;
+        line-height: 1.25;
+        display: block;
+        margin-top: 2px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -43,7 +57,10 @@ NEW_SKU_TEMPLATE_FILE = "신규_제품코드_등록양식.xlsx"
 EXCLUDED_KEYWORDS = ("겔", "베르가못", "플라스타", "플라스마")
 GIFT_KEYWORDS = ("증정용", "증정", "사은품", "기프트", "gift", "샘플", "sample", "견본")
 
-FORCE_LIPCARE_CODES = {"ME90521DME", "ME90521WC4", "ME90521WC5"}
+FORCE_LIPCARE_CODES = {"ME90521DME", "ME90521WC4", "ME90521WC5", "LIPCARE0006", "ME00521PLD"}
+FORCE_LIPCARE_SET_CODES = {"LIPCARE0006", "ME00521PLD"}
+FORCE_SPRAY_COOL_CODES = {"ME00421200", "ME00421301"}
+FORCE_ROLLON_HOT_CODES = {"ME80421DTD", "ME80421DR2"}
 
 LOTION_CODE_MIGRATION = {
     "ME90421075": "ME90421001",
@@ -92,12 +109,37 @@ def _shift_years_safe(dt_obj: date, years_delta: int) -> date:
         return dt_obj.replace(year=target_year, month=2, day=28)
 
 
-def evaluate_shelf_life(mfg_val, exp_val, ref_date: date | None = None, shelf_life_years: int = 3) -> dict:
+def calc_three_year_expiry_from_mfg(mfg_val, shelf_life_years: int = 3) -> date | None:
+    """제조일 기준 3년 만기일 계산 (예: 2026-09-02 -> 2029-09-01)."""
+    mfg_ts = pd.to_datetime(mfg_val, errors="coerce")
+    if pd.isna(mfg_ts) or mfg_ts.year < 1950:
+        return None
+    mfg_d = mfg_ts.date()
+    return _shift_years_safe(mfg_d, int(shelf_life_years)) - timedelta(days=1)
+
+
+def evaluate_shelf_life(
+    mfg_val,
+    exp_val,
+    brand_name: str = "",
+    ref_date: date | None = None,
+    shelf_life_years: int = 3,
+) -> dict:
     """
-    유통기한은 제조일로부터 3년(기본) 기준.
+    부자재 및 사은품 제외 시 유통기한은 제조일로부터 3년(예: 2026-09-02 -> 2029-09-01).
     유효일자 경과 -> '유효일자 만료'
     잔여일수 비율 50% 미만 -> '유효일자 관리 필요'
     """
+    b_clean = str(brand_name or "").strip()
+    if b_clean in {"부자재", "사은품"}:
+        return {
+            "잔여일수": None,
+            "총수명일수": None,
+            "잔여비율(%)": None,
+            "유효일자_관리구분": "제외(부자재/사은품)",
+            "유효일자_관리대상": False,
+        }
+
     today_d = ref_date or date.today()
     if str(exp_val or "").strip().startswith("1899-12-29"):
         return {
@@ -119,19 +161,26 @@ def evaluate_shelf_life(mfg_val, exp_val, ref_date: date | None = None, shelf_li
 
     exp_d = exp_ts.date()
     mfg_ts = pd.to_datetime(mfg_val, errors="coerce")
-    has_valid_mfg = (
-        pd.notna(mfg_ts)
-        and mfg_ts.year >= 1950
-        and mfg_ts.date() < exp_d
-    )
+    has_valid_mfg = pd.notna(mfg_ts) and mfg_ts.year >= 1950
 
-    if has_valid_mfg:
+    calc_exp_d = calc_three_year_expiry_from_mfg(mfg_val, shelf_life_years=shelf_life_years) if has_valid_mfg else None
+
+    if calc_exp_d is not None:
+        exp_d = calc_exp_d
         mfg_d = mfg_ts.date()
-        total_days = max((exp_d - mfg_d).days, 1)
-    else:
+    elif pd.notna(exp_ts):
+        exp_d = exp_ts.date()
         mfg_d = _shift_years_safe(exp_d, -int(shelf_life_years))
-        total_days = max((exp_d - mfg_d).days, 1)
+    else:
+        return {
+            "잔여일수": None,
+            "총수명일수": None,
+            "잔여비율(%)": None,
+            "유효일자_관리구분": "일자미기재",
+            "유효일자_관리대상": False,
+        }
 
+    total_days = max((exp_d - mfg_d).days, 1)
     rem_days = (exp_d - today_d).days
     rem_ratio_pct = round((rem_days / float(total_days)) * 100.0, 1)
 
@@ -162,7 +211,7 @@ PORTFOLIO_OPTIONS = {
     "Hand": ["리치네일", "리치네일 리페어코트", "기획세트", "미분류(확인필요)"],
     "Melano": ["엔자임페이스 워시", "안티스팟 화이트닝에센스", "미분류(확인필요)"],
     "Acnes": ["다이소 출고 제품", "스킨케어", "클렌징", "스팟패치", "바디케어", "포 맨", "더마 스킨케어", "미분류(확인필요)"],
-    "Lipcare": ["립아이스 프루티", "딥 모이스트", "매직컬러 / 틴티드컬러 라인", "메디케이티드", "소프트립스", "미분류(확인필요)"],
+    "Lipcare": ["Lipcare 세트", "립아이스 프루티", "딥 모이스트", "매직컬러 / 틴티드컬러 라인", "메디케이티드", "소프트립스", "미분류(확인필요)"],
 }
 
 BRAND_CHOICES = [
@@ -568,67 +617,6 @@ def parse_outbound_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFram
 
 
 @st.cache_data(show_spinner=False)
-def parse_nondelivery_bytes(file_bytes: bytes) -> tuple[pd.DataFrame, dict]:
-    xls = pd.ExcelFile(io.BytesIO(file_bytes), engine="openpyxl")
-    sheet_name = "미납내역(RAW)" if "미납내역(RAW)" in xls.sheet_names else xls.sheet_names[0]
-    df = pd.read_excel(xls, sheet_name=sheet_name)
-    df.columns = [str(c).replace("\n", " ").strip() for c in df.columns]
-
-    amt_col = next((c for c in df.columns if "미납금액" in c), None)
-    qty_col = next((c for c in df.columns if "미납" in c and "수량" in c), None)
-    reason_col = next((c for c in df.columns if "미납사유" in c), None)
-    ch_col = next((c for c in df.columns if "CHANNEL" in c.upper() or "채널" in c), None)
-    dt_col = next((c for c in df.columns if "납품일자" in c or "일자" in c), None)
-
-    out = df.copy()
-    out["미납금액_num"] = pd.to_numeric(out[amt_col], errors="coerce").fillna(0.0) if amt_col else 0.0
-    out["미납수량_num"] = pd.to_numeric(out[qty_col], errors="coerce").fillna(0.0) if qty_col else 0.0
-    out["미납사유_clean"] = out[reason_col].fillna("미기재").astype(str).str.strip() if reason_col else "미기재"
-    out["CHANNEL_clean"] = out[ch_col].fillna("미구분").astype(str).str.strip() if ch_col else "미구분"
-
-    if dt_col:
-        dt_parsed = pd.to_datetime(out[dt_col], errors="coerce").dropna()
-        months_cnt = max(int(dt_parsed.dt.to_period("M").nunique()), 1) if not dt_parsed.empty else 44
-        period_str = (
-            f"{dt_parsed.min().strftime('%Y-%m')} ~ {dt_parsed.max().strftime('%Y-%m')} ({months_cnt}개월)"
-            if not dt_parsed.empty
-            else "기간정보 없음(44개월 기준)"
-        )
-    else:
-        months_cnt = 44
-        period_str = "기간정보 없음(44개월 기준)"
-
-    def _root_cause(s: str) -> str:
-        if "수입" in s:
-            return "수입 지연/이슈"
-        if any(k in s for k in ["임가공", "덧방", "시험성적서", "입수변경", "불량이슈"]):
-            return "임가공/생산/품질이슈"
-        if any(k in s for k in ["재고", "단종"]):
-            return "재고부족/단종"
-        if any(k in s for k in ["납품 기준", "발주", "단가"]):
-            return "발주/납품기준/단가이슈"
-        if any(k in s for k in ["소터", "파손", "배송", "오이고", "거점", "오피킹", "오분배", "유통기한", "바코드", "표식지"]):
-            return "물류/센터/출고이슈"
-        if s == "미기재":
-            return "미기재"
-        return "기타"
-
-    out["원인대분류"] = out["미납사유_clean"].apply(_root_cause)
-    total_amt = float(out["미납금액_num"].sum())
-    annualized_amt = (total_amt / float(months_cnt)) * 12.0
-
-    meta = {
-        "rows": len(out),
-        "total_amt": total_amt,
-        "total_qty": float(out["미납수량_num"].sum()),
-        "months_cnt": months_cnt,
-        "period_str": period_str,
-        "annualized_amt": annualized_amt,
-    }
-    return out, meta
-
-
-@st.cache_data(show_spinner=False)
 def classify_skus_cached(
     unique_sku_df: pd.DataFrame,
     master_records: tuple[tuple[str, str], ...],
@@ -657,10 +645,14 @@ def classify_skus_cached(
 
         if code in brand_ov:
             b = normalize_brand_name(brand_ov[code])
-        elif "용기" in name_clean:
-            b = "부자재"
+        elif code_upper in FORCE_SPRAY_COOL_CODES:
+            b = "Spray"
+        elif code_upper in FORCE_ROLLON_HOT_CODES:
+            b = "Roll on Lotion"
         elif code_upper in FORCE_LIPCARE_CODES:
             b = "Lipcare"
+        elif "용기" in name_clean:
+            b = "부자재"
         elif is_gift_name:
             b = "사은품"
         else:
@@ -713,7 +705,9 @@ def classify_skus_cached(
             else:
                 ap, st_val, rsn = "미분류(확인필요)", "⚠️ 확인필요", "Lotion 용량(75/100/450ml) 확인 필요"
         elif b == "Spray":
-            if "딥앤쿨" in name_clean:
+            if code_upper in FORCE_SPRAY_COOL_CODES:
+                ap, st_val, rsn = "쿨", "✅ 정상매칭", "지정 코드(ME00421200/ME00421301) → Spray 쿨 분류"
+            elif "딥앤쿨" in name_clean:
                 ap, st_val, rsn = "딥앤쿨", "✅ 정상매칭", "Spray 딥앤쿨 라인"
             elif "익스트림" in name_clean:
                 ap, st_val, rsn = "익스트림", "✅ 정상매칭", "Spray 익스트림 라인"
@@ -737,7 +731,9 @@ def classify_skus_cached(
             else:
                 ap, st_val, rsn = "미분류(확인필요)", "⚠️ 확인필요", "HADALABO 세부 라인 확인 필요"
         elif b == "Roll on Lotion":
-            if "핫&쿨" in name_clean or "핫앤쿨" in name_clean:
+            if code_upper in FORCE_ROLLON_HOT_CODES:
+                ap, st_val, rsn = "핫", "✅ 정상매칭", "지정 코드(ME80421DTD/ME80421DR2) → Roll on Lotion 핫 분류"
+            elif "핫&쿨" in name_clean or "핫앤쿨" in name_clean:
                 ap, st_val, rsn = "핫&쿨 번들", "✅ 정상매칭", "Roll on Lotion 핫&쿨 혼합 기획"
             elif "핫" in name_clean or code_upper in {"ME80421DRD", "ME80422DHE"}:
                 ap, st_val, rsn = "핫", "✅ 정상매칭", "Roll on Lotion 핫 라인"
@@ -786,7 +782,9 @@ def classify_skus_cached(
             else:
                 ap, st_val, rsn = "미분류(확인필요)", "⚠️ 확인필요", "Acnes 포트폴리오 키워드 미일치"
         elif b == "Lipcare":
-            if "딥모이스트" in name_clean or "deepmoist" in name_clean or code_upper == "ME90521DME":
+            if code_upper in FORCE_LIPCARE_SET_CODES:
+                ap, st_val, rsn = "Lipcare 세트", "✅ 정상매칭", "지정 코드(LIPCARE0006/ME00521PLD) → Lipcare 세트 분류"
+            elif "딥모이스트" in name_clean or "deepmoist" in name_clean or code_upper == "ME90521DME":
                 ap, st_val, rsn = "딥 모이스트", "✅ 정상매칭", "Lipcare 딥 모이스트 라인 일치"
             elif "메디케이티드" in name_clean or "메디케이트" in name_clean or "medicated" in name_clean:
                 ap, st_val, rsn = "메디케이티드", "✅ 정상매칭", "Lipcare 메디케이티드 라인 일치"
@@ -868,7 +866,7 @@ if "selected_forecast_sku" not in st.session_state:
 top_l, top_r = st.columns([1.35, 1.15])
 with top_l:
     st.title("📦 통합재고현황")
-    st.caption("브랜드/포트폴리오 세분화 · 유효일자(제조일+3년, 잔여 50% 미만/만료) 관리 · 수입리드타임 기반 DOH·ROP·회전율·미납률 관리")
+    st.caption("브랜드/포트폴리오 세분화 · 부진재고 및 유효일자(제조일+3년, 부자재/사은품 제외) 관리 · sales stock 피벗 관리")
 
 with top_r:
     with st.container(border=True):
@@ -938,7 +936,7 @@ with up_c2:
         )
 
 if uploaded_inv is None:
-    st.info("👆 물류창고 재고파일을 업로드하면 재고 및 SCM 분석이 시작됩니다.")
+    st.info("👆 물류창고 재고파일을 업로드하면 재고 분석이 시작됩니다.")
     st.stop()
 
 try:
@@ -1300,7 +1298,6 @@ if st.session_state["active_tab"] == "📊 브랜드·포트폴리오 현황":
                 st.rerun()
 
     st.markdown(f"#### 📋 [{sel_brand}] 상세 재고 내역 (센터 · 셀 · LOT · 유효일자별)")
-    # 수정사항 1: 제조일자, 잔여일수, 잔여비율, 유효일자 관리구분 삭제
     detail_cols = [
         "센터",
         "셀",
@@ -1536,7 +1533,7 @@ elif st.session_state["active_tab"] == "📑 sales stock":
     pm1, pm2, pm3 = st.columns(3)
     pm1.metric("피벗 품목 수", f"{len(sheet2_like_df):,}종")
     pm2.metric("합계 : 환산(정상)", f"{tot_환산:,}")
-    pm3.metric("합계 : 환산2(불량)", f"{tot_환산2:,}")
+    pm3.metric("합계 : 불량", f"{tot_환산2:,}")
 
     st.dataframe(display_sheet2_df, use_container_width=True, hide_index=True, height=440)
 
@@ -1620,14 +1617,12 @@ elif st.session_state["active_tab"] == "📑 sales stock":
     )
 
 else:
-    # 전용 칸: 유효일자 관리 (수정사항 2, 3, 4, 5 반영)
     st.markdown('<div class="section-title">⏳ 부진재고 및 유효일자 관리 재고 전용 칸 (유통기한 3년 기준 · 부자재 제외)</div>', unsafe_allow_html=True)
     st.caption(
         f"기준일: **{today_ref.strftime('%Y-%m-%d')}** | 유통기한: **제조일로부터 3년** (부자재 제외) | "
         "유효일자 경과 → **'유효일자 만료'**, 잔여일수 비율 50% 미만 → **'유효일자 관리 필요'**"
     )
 
-    # 1단계(수정사항 2 & 3): 부자재 제외 + '유효일자 만료' / '유효일자 관리 필요' 대상 선별
     exp_target_df = inv_merged[
         (inv_merged["브랜드"] != "부자재")
         & (inv_merged["유효일자_관리구분"].isin(["유효일자 만료", "유효일자 관리 필요"]))
@@ -1665,7 +1660,6 @@ else:
         )
         st.altair_chart(exp_chart, use_container_width=True)
 
-        # 수정사항 4 & 5: 그래프 밑 브랜드 복수 선택 후, 3번 선별 결과 기준 필터링 및 솔팅
         available_exp_brands = (
             exp_target_df.groupby("브랜드")[qty_metric]
             .sum()
@@ -1684,10 +1678,8 @@ else:
         else:
             table_target_df = exp_target_df.copy()
 
-        # 수정사항 1: 정상환산이 0이면 표에서 제외
         table_target_df = table_target_df[pd.to_numeric(table_target_df["정상환산"], errors="coerce").fillna(0) > 0].copy()
 
-        # '유효일자 만료' 우선 -> '유효일자 관리 필요' 순으로 솔팅 후 잔여일수/잔여비율 오름차순 정렬
         status_sort_order = {"유효일자 만료": 0, "유효일자 관리 필요": 1}
         table_target_df["_status_rank"] = table_target_df["유효일자_관리구분"].map(status_sort_order).fillna(9)
         table_target_df["_rem_num"] = pd.to_numeric(table_target_df["잔여일수"], errors="coerce")
