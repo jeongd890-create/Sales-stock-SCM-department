@@ -131,8 +131,8 @@ v/nuu8f/dvvq7z/dffr5+lcfz9/c3vz799ff3tz+9VcfX9z/9vn3j493z9784e3dV2+vP9y9uD21p1d/
 9P3jm//19PLd6/Pz+z++f/r61dn398e3v7m4fvv59vP35+uv/vzw5uLzD28/n7++evH0/vH88+1L/v751c333z++uX1/f/X+9s09
 +/lXH+8f/3z8x7e/vvvy5sOrf//61atXZ39/fv/599/df3j5/O71439//f3+/z7+b++uX989f/v+6auPN+e338v9t2cf3rz4+OX9
 +fXth8v57afK1f1XN3f/9u6bv/j+x+/e//zV/Z+/+PLv9z9e3b5P/8/+m+v/+N+23/P+5avz/33737748d3tT95cH98/nX118/O/
-+9+f393e9/f/8eLt7e29/vn59eX19efnH47/v71/c/P17R/O3r/976v3/3x3fnN+/vr6/tXV3ffXD3cvP13/8Pb4/+u3x1fL/ffP
-/+G3/6P/5/H+j7efuX/7+uPrV3e3/3219/jV63cPD09v3/3i69evf/3nN68u/v7m64ev/vvtv/347vWbq+v//frb5y8//8/r+6uv
++9+f393e9/f/8eLt7e29/vn59eX19efnH47/v71/c/P17R/O3r/976v3/3x3fnN+/vr6/tXV3ffXD3cvP13/8Pb4/+u3x1fL/ffP/
++G3/6P/5/H+j7efuX/7+uPrV3e3/3219/jV63cPD09v3/3i69evf/3nN68u/v7m64ev/vvtv/347vWbq+v//frb5y8//8/r+6uv
 b+/k3169ev+3z+8e31797e3f3z+8u/vy9u9ffr59219cv/j+q4f3/+/w2fGfu39++PDm1YcvXjy//dvvHp/d3r+r91fv/vnh13/5
 +vrF48urh68//nj9+PLq7P7m9cN3Pzy9v3r+/PHh9fXth8J3r4+/8s2f/v7m/3/79/0f/unV/f3112cfXr19cX99e/8v3t1/d/vP
 f/6H61cPN388++r/vf3D7X/96vn73/7s+f3V6/uf/s/H37371+tvv3r4+s3Du6evbz4+vL2+fv35/tPti/y/x/+//fP+T7dv54d/
@@ -165,7 +165,8 @@ SALES_REPORT_MONTHS_SPAN = 21
 
 @st.cache_data(show_spinner=False)
 def get_embedded_sales_report_df() -> pd.DataFrame:
-    raw_bytes = zlib.decompress(base64.b64decode(EMBEDDED_SALES_REPORT_B64.strip()))
+    cleaned_b64 = re.sub(r"\s+", "", EMBEDDED_SALES_REPORT_B64 or "")
+    raw_bytes = zlib.decompress(base64.b64decode(cleaned_b64))
     rows = json.loads(raw_bytes.decode("utf-8"))
     return pd.DataFrame(
         rows,
@@ -213,7 +214,6 @@ def _shift_years_safe(dt_obj: date, years_delta: int) -> date:
 
 
 def calc_three_year_expiry_from_mfg(mfg_val, shelf_life_years: int = 3) -> date | None:
-    """제조일 기준 3년 만기일 계산 (예: 2026-09-02 -> 2029-09-01)."""
     mfg_ts = pd.to_datetime(mfg_val, errors="coerce")
     if pd.isna(mfg_ts) or mfg_ts.year < 1950:
         return None
