@@ -40,6 +40,20 @@ st.markdown(
 DEFAULT_MASTER_FILE = "브랜드_제품코드_마스터.xlsx"
 FALLBACK_MASTER_FILE = "통합 문서1.xlsx"
 DEFAULT_SALES_REPORT_FILE = "2627 판매 세일즈리포트.xlsx"
+SALES_REPORT_CANDIDATES = (
+    "2627 판매 세일즈리포트_2.xlsx",
+    "2627 판매 세일즈리포트.xlsx",
+)
+
+
+def resolve_sales_report_path() -> str | None:
+    for cand in SALES_REPORT_CANDIDATES:
+        if os.path.exists(cand):
+            return cand
+    for fname in sorted(os.listdir(".")):
+        if fname.startswith("2627 판매 세일즈리포트") and fname.lower().endswith((".xlsx", ".xls", ".csv")):
+            return fname
+    return None
 NEW_SKU_TEMPLATE_FILE = "신규_제품코드_등록양식.xlsx"
 
 EXCLUDED_KEYWORDS = ("겔", "베르가못", "플라스타", "플라스마")
@@ -402,7 +416,7 @@ def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFra
 @st.cache_data(show_spinner=False)
 def parse_sales_report_bytes(file_bytes: bytes, file_name: str) -> pd.DataFrame:
     """
-    2627 판매 세일즈리포트 파싱:
+    판매 세일즈리포트 파싱:
     - A열 (index 0): Customer
     - F열 (index 5): 담당자
     - I열 (index 8) 또는 '제품코드' 열: 제품코드
@@ -1157,10 +1171,7 @@ if st.session_state["active_tab"] == TAB_1:
                 st.session_state["portfolio_overrides"].update(p_changes)
                 st.rerun()
 
-    st.info("ℹ️ **상세 재고 내역 (센터 · 셀 · LOT · 유효일자별)**은 **📑 sales stock** 탭에서 선택한 브랜드와 연동되어 조회됩니다.")
-
-# ==============================================================================
-# TAB 2: sales stock (피벗 + 상세 재고 내역 연동 + ME코드 클릭 시 배치·유효일자·박스입수 조회)
+# TAB 2: sales stock (피벗 + 클릭 시 즉시 배치·유효일자·박스입수 상세 연동)
 # ==============================================================================
 elif st.session_state["active_tab"] == TAB_2:
     st.markdown('<div class="section-title">📑 sales stock</div>', unsafe_allow_html=True)
@@ -1181,21 +1192,13 @@ elif st.session_state["active_tab"] == TAB_2:
     piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
     piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
 
-    sel_brand_from_tab1 = st.session_state.get("selected_brand", "Lotion")
-    sync_with_tab1 = st.checkbox(
-        f"🔗 1번 탭에서 선택한 브랜드([{sel_brand_from_tab1}])와 연동하여 보기",
-        value=False,
-        key="sync_brand_from_tab1_chk",
-    )
-
     pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
     with pv_c1:
         all_piv_brands = sorted(piv_grp["브랜드"].unique().tolist())
-        default_brands = [sel_brand_from_tab1] if (sync_with_tab1 and sel_brand_from_tab1 in all_piv_brands) else []
         piv_brand_sel = st.multiselect(
             "브랜드 필터(전체 시 미선택)",
             options=all_piv_brands,
-            default=default_brands,
+            default=[],
             key="piv_sheet2_brand_filter",
         )
     with pv_c2:
@@ -1238,7 +1241,7 @@ elif st.session_state["active_tab"] == TAB_2:
     pm2.metric("합계 : 환산(정상)", f"{tot_환산:,}")
     pm3.metric("합계 : 불량", f"{tot_불량:,}")
 
-    st.caption("👇 아래 피벗 표에서 **ME코드 행을 클릭**하거나 아래 선택창에서 고르면 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 바로 표시됩니다.")
+    st.caption("👇 아래 피벗 표에서 **상품코드(ME코드) 행을 클릭**하면 바로 아래에 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 즉시 표시됩니다.")
     piv_event = st.dataframe(
         display_sheet2_df,
         use_container_width=True,
@@ -1249,26 +1252,26 @@ elif st.session_state["active_tab"] == TAB_2:
         key="sales_stock_pivot_table",
     )
 
+    candidate_skus = sheet2_like_df["상품"].tolist()
     if piv_event and getattr(piv_event, "selection", None) and piv_event.selection.rows:
         sel_row_idx = piv_event.selection.rows[0]
         if 0 <= sel_row_idx < len(sheet2_like_df):
             clicked_sku = str(sheet2_like_df.iloc[sel_row_idx]["상품"]).strip()
             st.session_state["sales_stock_selected_sku"] = clicked_sku
+            st.session_state["sales_stock_me_detail_picker"] = clicked_sku
 
-    candidate_skus = sheet2_like_df["상품"].tolist()
     if candidate_skus:
-        default_pick = (
-            st.session_state["sales_stock_selected_sku"]
-            if st.session_state["sales_stock_selected_sku"] in candidate_skus
-            else candidate_skus[0]
-        )
+        if st.session_state.get("sales_stock_selected_sku") not in candidate_skus:
+            st.session_state["sales_stock_selected_sku"] = candidate_skus[0]
+        if st.session_state.get("sales_stock_me_detail_picker") not in candidate_skus:
+            st.session_state["sales_stock_me_detail_picker"] = st.session_state["sales_stock_selected_sku"]
+
         sku_disp_map = {
             r.상품: f"{r.상품} | {r.상품명}" for r in sheet2_like_df.itertuples(index=False)
         }
         picked_me = st.selectbox(
             "🔎 선택된 ME코드의 배치(화주LOT) · 유효일자 · 박스 입수 상세 확인",
             options=candidate_skus,
-            index=candidate_skus.index(default_pick),
             format_func=lambda c: sku_disp_map.get(c, c),
             key="sales_stock_me_detail_picker",
         )
@@ -1288,77 +1291,30 @@ elif st.session_state["active_tab"] == TAB_2:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-    st.markdown("---")
-    active_detail_brands = piv_brand_sel if piv_brand_sel else ([sel_brand_from_tab1] if sync_with_tab1 else [])
-    detail_title_tag = ", ".join(active_detail_brands) if active_detail_brands else "전체 브랜드"
-    st.markdown(f"#### 📋 [{detail_title_tag}] 상세 재고 내역 (센터 · 셀 · LOT · 유효일자별)")
-
-    detail_source_df = sales_stock_base.copy()
-    if active_detail_brands:
-        detail_source_df = detail_source_df[detail_source_df["브랜드"].isin(active_detail_brands)]
-    if str(piv_search or "").strip():
-        q_s = str(piv_search).strip().lower()
-        detail_source_df = detail_source_df[
-            detail_source_df["상품"].str.lower().str.contains(q_s, na=False)
-            | detail_source_df["상품명"].str.lower().str.contains(q_s, na=False)
-        ]
-
-    detail_cols = [
-        "센터",
-        "셀",
-        "상품",
-        "상품명",
-        "브랜드",
-        "최종_포트폴리오",
-        "화주LOT",
-        "유효일자",
-        "입수량(BOX)",
-        "정상환산",
-        "불량환산",
-        "합계수량",
-    ]
-    detail_df = detail_source_df[detail_cols].sort_values(by=["브랜드", "최종_포트폴리오", "상품", "유효일자"]).reset_index(drop=True)
-    st.dataframe(detail_df, use_container_width=True, hide_index=True, height=340)
-
-    st.download_button(
-        label=f"📥 [{detail_title_tag}] 상세 재고내역 엑셀 다운로드",
-        data=build_styled_excel_sheets({"상세재고내역": detail_df}),
-        file_name=f"{detail_title_tag}_상세재고내역.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
 # ==============================================================================
-# TAB 3: 거래처별 출고이력 재고 조회 (2627 판매 세일즈리포트 기반)
+# TAB 3: 거래처별 출고이력 재고 조회 (고정 세일즈리포트 기반)
 # ==============================================================================
 else:
     st.markdown('<div class="section-title">🏢 거래처별 출고 이력 제품코드 현재고 · 미보유 재고 조회</div>', unsafe_allow_html=True)
-    st.caption("`2627 판매 세일즈리포트`의 **F열(담당자)**과 **A열(Customer)**을 기준으로 거래처별 출고 이력 ME코드를 추출하여 첨부된 재고파일과 대조합니다.")
+    st.caption("고정 연동된 판매 세일즈리포트의 **F열(담당자)**과 **A열(Customer)**을 기준으로 거래처별 출고 이력 ME코드를 추출하여 첨부된 재고파일과 대조합니다.")
 
     sr_df = None
-    sr_source_name = ""
-    if os.path.exists(DEFAULT_SALES_REPORT_FILE):
+    sr_source_name = resolve_sales_report_path() or ""
+    if sr_source_name and os.path.exists(sr_source_name):
         try:
-            with open(DEFAULT_SALES_REPORT_FILE, "rb") as f_sr:
-                sr_df = parse_sales_report_bytes(f_sr.read(), DEFAULT_SALES_REPORT_FILE)
-            sr_source_name = DEFAULT_SALES_REPORT_FILE
+            with open(sr_source_name, "rb") as f_sr:
+                sr_df = parse_sales_report_bytes(f_sr.read(), sr_source_name)
         except Exception as e:
-            st.warning(f"⚠️ 기본 세일즈리포트 파싱 참고: {e}")
-
-    with st.expander("📂 '2627 판매 세일즈리포트' 파일 변경/업로드 (기본 파일 자동 연결됨)", expanded=(sr_df is None)):
-        uploaded_sr = st.file_uploader(
-            "세일즈리포트 파일 선택 (.xlsx / .csv)",
-            type=["xlsx", "xls", "csv"],
-            key="uploader_sales_report_tab3",
-        )
-        if uploaded_sr is not None:
-            sr_df = parse_sales_report_bytes(uploaded_sr.getvalue(), uploaded_sr.name)
-            sr_source_name = uploaded_sr.name
+            st.warning(f"⚠️ 고정 세일즈리포트({sr_source_name}) 파싱 참고: {e}")
 
     if sr_df is None or sr_df.empty:
-        st.info("👆 `2627 판매 세일즈리포트.xlsx` 파일을 업로드하면 담당자 및 거래처별 출고 이력 재고 대조가 시작됩니다.")
+        st.warning(
+            f"⚠️ 저장소에 고정된 세일즈리포트 파일(`{SALES_REPORT_CANDIDATES[0]}` 또는 `{SALES_REPORT_CANDIDATES[1]}`)이 없습니다. "
+            "변동 사항 발생 시 저장소 파일 또는 코드의 고정 파일명을 업데이트해 주세요."
+        )
         st.stop()
 
-    st.success(f"✅ 세일즈리포트 연동 완료: `{sr_source_name}` (총 {len(sr_df):,}건 출고 이력)")
+    st.success(f"✅ 고정 세일즈리포트 자동 연동 완료: `{sr_source_name}` (총 {len(sr_df):,}건 출고 이력)")
 
     managers = sorted(sr_df["담당자"].unique().tolist())
     sel_c1, sel_c2 = st.columns([1.0, 1.4])
