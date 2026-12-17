@@ -175,7 +175,7 @@ EMBEDDED_SALES_REPORT_ROWS = [
 ["김경완", "쿠팡로켓", "ME00621A12", "아크네스 모이스처 크림 2.0 (60ML) NE2021 (24입)", 31, 2544, "2026-11-26", 518.3],
 ["김경완", "쿠팡로켓", "ME90621GMC", "쿠파용)고쿠쥰 프리미엄 밀크 12입", 71, 2254, "2026-11-26", 303.3],
 ["김경완", "쿠팡로켓", "ME00621SM4", "아크네스 리얼 아이시 수딩 마스크 (10입)", 102, 2163, "2026-10-21", 250.5],
-["김경완", "쿠팡로켓", "ME90621GG2", "하다라보 고쿠쥰 로션 라이트 NEW2021 (48입)", 74, 1614, "2026-11-23", 351.1],
+["김경완", "쿠팡로켓", "ME00621GG2", "하다라보 고쿠쥰 로션 라이트 NEW2021 (48입)", 74, 1614, "2026-11-23", 351.1],
 ["김경완", "쿠팡로켓", "ME90521GTC", "립아이스 그레이프프롯티 KKKIM 립밤 2입(쿠팡)", 20, 1600, "2026-10-14", 76.2],
 ["김경완", "쿠팡로켓", "ME00621PLB", "아크네스 퍼펙트 솔루션 릴리프 바디워시", 76, 1560, "2026-10-12", 360.2],
 ["김경완", "쿠팡로켓", "ME90621FG6", "멘소래담 하다라보 고쿠쥰 퍼펙트 젤 100g (쿠팡용) (12입)", 29, 1512, "2026-11-23", 97.1],
@@ -1575,6 +1575,110 @@ def _find_col_index(row1: list, row2: list, target_name: str, fallback_idx: int)
 
 
 @st.cache_data(show_spinner=False)
+def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFrame, str | None]:
+    """업로드된 물류창고 엑셀의 2번째 시트(제품 입고예정일)에서 입고요청일(K열)·발주수량(L열)을 파싱합니다."""
+    fname = (file_name or "").lower()
+    if not fname.endswith((".xlsx", ".xlsm", ".xls")):
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), None
+
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    sheet_names = wb.sheetnames
+    if len(sheet_names) < 2:
+        wb.close()
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), None
+
+    second_sheet = sheet_names[1]
+    ws = wb[second_sheet]
+    rows = list(ws.iter_rows(values_only=True))
+    wb.close()
+
+    if len(rows) < 2:
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), second_sheet
+
+    raw_header = [str(h or "").strip() for h in rows[0]]
+    max_len = max((len(r) for r in rows[1:] if r), default=len(raw_header))
+    if len(raw_header) < max_len:
+        raw_header = raw_header + [f"Col_{i}" for i in range(len(raw_header), max_len)]
+    # Deduplicate header names safely
+    seen = {}
+    header = []
+    for h in raw_header:
+        base = h if h else "Col"
+        if base in seen:
+            seen[base] += 1
+            header.append(f"{base}_{seen[base]}")
+        else:
+            seen[base] = 0
+            header.append(base)
+
+    data_rows = [list(r)[: len(header)] + [None] * max(0, len(header) - len(r)) for r in rows[1:] if r]
+    df_in = pd.DataFrame(data_rows, columns=header)
+
+    def _col_by_pos_or_name(pos: int, candidates: tuple[str, ...]) -> str | None:
+        for cand in candidates:
+            for col_n in df_in.columns:
+                if cand.lower() in str(col_n).strip().lower():
+                    return col_n
+        if pos < len(df_in.columns):
+            return df_in.columns[pos]
+        return None
+
+    # F(5): Item Code1, G(6): Q'ty, I(8): 세부 입고수량, K(10): 입고요청일, L(11): 발주수량, N(13): 최종부족수량
+    c_code = _col_by_pos_or_name(5, ("item code1", "item code", "제품코드", "상품코드"))
+    c_qty = _col_by_pos_or_name(6, ("q'ty", "qty"))
+    c_sub_in = _col_by_pos_or_name(8, ("세부 입고수량", "세부입고수량"))
+    c_req_dt = _col_by_pos_or_name(10, ("입고요청일", "요청일"))
+    c_po_qty = _col_by_pos_or_name(11, ("발주수량",))
+    c_short = _col_by_pos_or_name(13, ("최종부족수량", "부족수량"))
+
+    if not c_code or not c_req_dt or not c_po_qty:
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), second_sheet
+
+    work = df_in.copy()
+    work["_code"] = work[c_code].fillna("").astype(str).str.strip()
+    work = work[(work["_code"] != "") & (work["_code"].str.lower() != "nan")].copy()
+
+    # 기준 1: 입고요청일(K열) 2026-11 이후 (>= 2026-11-01)
+    work["_req_dt"] = pd.to_datetime(work[c_req_dt], errors="coerce")
+    mask_date = work["_req_dt"] >= pd.Timestamp("2026-11-01")
+
+    # 기준 2: 세부 입고수량(I열) < Q'ty(G열)
+    if c_sub_in and c_qty:
+        s_sub = pd.to_numeric(work[c_sub_in], errors="coerce").fillna(0.0)
+        s_qty = pd.to_numeric(work[c_qty], errors="coerce").fillna(0.0)
+        mask_sub = s_sub < s_qty
+    else:
+        mask_sub = pd.Series(True, index=work.index)
+
+    # 기준 3: 최종부족수량(N열) > 0 (양수)
+    if c_short:
+        s_short = pd.to_numeric(work[c_short], errors="coerce").fillna(0.0)
+        mask_short = s_short > 0
+    else:
+        mask_short = pd.Series(True, index=work.index)
+
+    filtered_in = work[mask_date & mask_sub & mask_short].copy()
+    if filtered_in.empty:
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), second_sheet
+
+    filtered_in["_req_str"] = filtered_in["_req_dt"].dt.strftime("%Y-%m-%d").fillna("-")
+    filtered_in["_po_num"] = pd.to_numeric(filtered_in[c_po_qty], errors="coerce").fillna(0.0)
+
+    agg_in = (
+        filtered_in.groupby("_code", as_index=False)
+        .agg(
+            입고요청일=("_req_str", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
+            발주수량=("_po_num", "sum"),
+        )
+        .rename(columns={"_code": "제품코드"})
+    )
+    agg_in["발주수량"] = agg_in["발주수량"].apply(
+        lambda v: int(round(v)) if float(v) % 1 == 0 else round(float(v), 1)
+    )
+    return agg_in[["제품코드", "입고요청일", "발주수량"]], second_sheet
+
+
+@st.cache_data(show_spinner=False)
 def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFrame, dict]:
     fname = (file_name or "").lower()
 
@@ -1593,8 +1697,8 @@ def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFra
                 "제조일자_raw": df["제조일자"] if "제조일자" in df.columns else None,
                 "유효일자_raw": df["유효일자"] if "유효일자" in df.columns else None,
                 "입수량(BOX)": pd.to_numeric(df[box_col], errors="coerce").fillna(0) if box_col else 0,
-                "정상환산": pd.to_numeric(df[qty_col], errors="coerce").fillna(0.0) if qty_col else 0.0,
-                "불량환산": pd.to_numeric(df["불량수량_환산"], errors="coerce").fillna(0.0)
+                "정상재고": pd.to_numeric(df[qty_col], errors="coerce").fillna(0.0) if qty_col else 0.0,
+                "불량재고": pd.to_numeric(df["불량수량_환산"], errors="coerce").fillna(0.0)
                 if "불량수량_환산" in df.columns
                 else 0.0,
                 "합계수량_raw": pd.to_numeric(df["합계수량"], errors="coerce") if "합계수량" in df.columns else None,
@@ -1676,8 +1780,8 @@ def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFra
                     "제조일자_raw": r[idx_mfg] if idx_mfg < len(r) else None,
                     "유효일자_raw": r[idx_exp] if idx_exp < len(r) else None,
                     "입수량(BOX)": r[idx_box_qty] if idx_box_qty < len(r) else 0,
-                    "정상환산": r[idx_norm_conv] if idx_norm_conv < len(r) else 0,
-                    "불량환산": r[idx_bad_conv] if idx_bad_conv < len(r) else 0,
+                    "정상재고": r[idx_norm_conv] if idx_norm_conv < len(r) else 0,
+                    "불량재고": r[idx_bad_conv] if idx_bad_conv < len(r) else 0,
                     "합계수량_raw": r[idx_total] if idx_total < len(r) else None,
                 }
             )
@@ -1695,10 +1799,10 @@ def parse_warehouse_bytes(file_bytes: bytes, file_name: str) -> tuple[pd.DataFra
     out["화주LOT"] = out["화주LOT"].replace({"": "-", "nan": "-", "None": "-"})
 
     out["입수량(BOX)"] = pd.to_numeric(out["입수량(BOX)"], errors="coerce").fillna(0).astype(int)
-    out["정상환산"] = pd.to_numeric(out["정상환산"], errors="coerce").fillna(0.0)
-    out["불량환산"] = pd.to_numeric(out["불량환산"], errors="coerce").fillna(0.0)
+    out["정상재고"] = pd.to_numeric(out["정상재고"], errors="coerce").fillna(0.0)
+    out["불량재고"] = pd.to_numeric(out["불량재고"], errors="coerce").fillna(0.0)
     tot_num = pd.to_numeric(out["합계수량_raw"], errors="coerce")
-    out["합계수량"] = tot_num.fillna(out["정상환산"] + out["불량환산"])
+    out["합계수량"] = tot_num.fillna(out["정상재고"] + out["불량재고"])
 
     mfg_dt = pd.to_datetime(out["제조일자_raw"], errors="coerce")
     raw_mfg_str = out["제조일자_raw"].astype(str).str.strip().replace({"None": "-", "nan": "-", "NaT": "-", "": "-"})
@@ -1951,7 +2055,7 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
     total_border = Border(left=thin_side, right=thin_side, top=med_top, bottom=double_bottom)
 
     for raw_title, df in sheets.items():
-        safe_title = re.sub(r"[\\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
+        safe_title = re.sub(r"[\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
         ws = wb.create_sheet(title=safe_title)
 
         cols_list = list(df.columns)
@@ -2129,8 +2233,8 @@ if st.session_state["custom_skus"]:
                     "제조일자_raw": None,
                     "유효일자_raw": None,
                     "입수량(BOX)": 0,
-                    "정상환산": 0.0,
-                    "불량환산": 0.0,
+                    "정상재고": 0.0,
+                    "불량재고": 0.0,
                     "합계수량": 0.0,
                 }
             )
@@ -2187,29 +2291,9 @@ for idx_i, d_exp in enumerate(calc_exp_dates):
     if d_exp is not None and inv_merged.at[idx_i, "유효일자"] != "X":
         inv_merged.at[idx_i, "유효일자"] = d_exp.strftime("%Y-%m-%d")
 
-qty_metric = st.radio(
-    "수량 기준 선택",
-    options=["정상환산", "합계수량", "불량환산"],
-    format_func=lambda x: {
-        "정상환산": "정상재고 (환산 EA)",
-        "합계수량": "총재고 (정상+불량 합계)",
-        "불량환산": "불량재고 (환산 EA)",
-    }[x],
-    horizontal=True,
-)
+qty_metric = "정상재고"
 
-exp_manage_qty = int(
-    inv_merged[(inv_merged["유효일자_관리대상"]) & (~inv_merged["브랜드"].isin(["부자재", "사은품"]))][qty_metric].sum()
-)
-
-k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("선택 기준 총 재고 (EA)", f"{int(inv_merged[qty_metric].sum()):,}")
-k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_metric].sum()):,}")
-k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
-k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
-k5.metric("⏳ 유효일자 관리(부자재·사은품 제외)", f"{exp_manage_qty:,}")
-
-sku_qty = inv_merged.groupby("상품", as_index=False)[["정상환산", "불량환산", "합계수량"]].sum()
+sku_qty = inv_merged.groupby("상품", as_index=False)[["정상재고", "불량재고", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
 
 # 수정사항 3 & 7: 3개 탭 구성 (1. 브랜드·포트폴리오 현황 & 매핑 수정 / 2. sales stock / 3. 거래처별 출고이력 재고 조회)
@@ -2250,6 +2334,26 @@ with v_col3:
 # TAB 1: 브랜드 · 포트폴리오 현황 & 매핑 수정
 # ==============================================================================
 if st.session_state["active_tab"] == TAB_1:
+    qty_metric = st.radio(
+        "수량 기준 선택",
+        options=["정상재고", "합계수량", "불량재고"],
+        format_func=lambda x: {
+            "정상재고": "정상재고 (재고 EA)",
+            "합계수량": "총재고 (정상+불량 합계)",
+            "불량재고": "불량재고 (재고 EA)",
+        }[x],
+        horizontal=True,
+        key="tab1_qty_metric_radio",
+    )
+
+    lotion_stock_qty = int(inv_merged[inv_merged["브랜드"] == "Lotion"][qty_metric].sum())
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("선택 기준 총 재고 (EA)", f"{int(inv_merged[qty_metric].sum()):,}")
+    k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_metric].sum()):,}")
+    k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
+    k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
+    k5.metric("로션 재고", f"{lotion_stock_qty:,}")
     unassigned_sku_cnt = int((sku_view["브랜드"] == "미분류").sum())
 
     with st.expander(
@@ -2437,8 +2541,6 @@ if st.session_state["active_tab"] == TAB_1:
                 st.session_state["portfolio_overrides"].update(p_changes)
                 st.rerun()
 
-    # 수정사항 2 & 4: 선 그래프 및 상세 재고 내역은 sales stock 탭으로 이동됨을 안내
-    st.info("ℹ️ **상세 재고 내역 (센터 · 셀 · LOT · 유효일자별)**은 **📑 sales stock** 탭에서 선택한 브랜드와 연동되어 조회됩니다.")
 
 # ==============================================================================
 # TAB 2: sales stock (피벗 + 클릭 시 즉시 배치·유효일자·박스입수 상세 연동)
@@ -2453,12 +2555,12 @@ elif st.session_state["active_tab"] == TAB_2:
     piv_grp = (
         sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
         .agg(
-            합계_환산=("정상환산", "sum"),
-            합계_불량=("불량환산", "sum"),
+            합계_재고=("정상재고", "sum"),
+            합계_불량=("불량재고", "sum"),
             합계_총재고=("합계수량", "sum"),
         )
     )
-    piv_grp["합계_환산"] = piv_grp["합계_환산"].round(0).astype(int)
+    piv_grp["합계_재고"] = piv_grp["합계_재고"].round(0).astype(int)
     piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
     piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
 
@@ -2472,7 +2574,7 @@ elif st.session_state["active_tab"] == TAB_2:
             key="piv_sheet2_brand_filter",
         )
     with pv_c2:
-        piv_hide_zero = st.checkbox("합계 : 환산 0 제외", value=True, key="piv_sheet2_hide_zero")
+        piv_hide_zero = st.checkbox("합계 : 재고 0 제외", value=True, key="piv_sheet2_hide_zero")
     with pv_c3:
         piv_search = st.text_input(
             "상품코드 / 상품명 검색",
@@ -2484,7 +2586,7 @@ elif st.session_state["active_tab"] == TAB_2:
     if piv_brand_sel:
         view_piv = view_piv[view_piv["브랜드"].isin(piv_brand_sel)]
     if piv_hide_zero:
-        view_piv = view_piv[view_piv["합계_환산"] > 0]
+        view_piv = view_piv[view_piv["합계_재고"] > 0]
     if str(piv_search or "").strip():
         q_s = str(piv_search).strip().lower()
         view_piv = view_piv[
@@ -2494,21 +2596,21 @@ elif st.session_state["active_tab"] == TAB_2:
 
     view_piv = view_piv.sort_values(by=["상품", "상품명"]).reset_index(drop=True)
 
-    sheet2_like_df = view_piv[["상품", "상품명", "합계_환산", "합계_불량"]].rename(
-        columns={"합계_환산": "합계 : 환산", "합계_불량": "합계 : 불량"}
+    sheet2_like_df = view_piv[["상품", "상품명", "합계_재고", "합계_불량"]].rename(
+        columns={"합계_재고": "합계 : 재고", "합계_불량": "합계 : 불량"}
     )
 
-    tot_환산 = int(sheet2_like_df["합계 : 환산"].sum()) if not sheet2_like_df.empty else 0
+    tot_재고 = int(sheet2_like_df["합계 : 재고"].sum()) if not sheet2_like_df.empty else 0
     tot_불량 = int(sheet2_like_df["합계 : 불량"].sum()) if not sheet2_like_df.empty else 0
 
     total_row_df = pd.DataFrame(
-        [{"상품": "총합계", "상품명": "", "합계 : 환산": tot_환산, "합계 : 불량": tot_불량}]
+        [{"상품": "총합계", "상품명": "", "합계 : 재고": tot_재고, "합계 : 불량": tot_불량}]
     )
     display_sheet2_df = pd.concat([sheet2_like_df, total_row_df], ignore_index=True)
 
     pm1, pm2, pm3 = st.columns(3)
     pm1.metric("피벗 품목 수", f"{len(sheet2_like_df):,}종")
-    pm2.metric("합계 : 환산(정상)", f"{tot_환산:,}")
+    pm2.metric("합계 : 재고(정상)", f"{tot_재고:,}")
     pm3.metric("합계 : 불량", f"{tot_불량:,}")
 
     st.caption("👇 아래 피벗 표에서 **상품코드(ME코드) 행을 클릭**하면 바로 아래에 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 즉시 표시됩니다.")
@@ -2548,7 +2650,7 @@ elif st.session_state["active_tab"] == TAB_2:
         st.session_state["sales_stock_selected_sku"] = picked_me
 
         me_lot_df = sales_stock_base[sales_stock_base["상품"] == picked_me][
-            ["상품", "상품명", "센터", "셀", "화주LOT", "유효일자", "입수량(BOX)", "정상환산", "불량환산", "합계수량"]
+            ["상품", "상품명", "센터", "셀", "화주LOT", "유효일자", "입수량(BOX)", "정상재고", "불량재고", "합계수량"]
         ].rename(columns={"화주LOT": "배치(화주LOT)", "입수량(BOX)": "박스 입수"})
 
         me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치(화주LOT)", "센터", "셀"]).reset_index(drop=True)
@@ -2673,7 +2775,7 @@ else:
         .reset_index(drop=True)
     )
 
-    inv_positive = inv_merged[pd.to_numeric(inv_merged["정상환산"], errors="coerce").fillna(0) > 0].copy()
+    inv_positive = inv_merged[pd.to_numeric(inv_merged["정상재고"], errors="coerce").fillna(0) > 0].copy()
     if picked_brand_tab3 != "전체":
         inv_positive = inv_positive[inv_positive["브랜드"] == picked_brand_tab3].copy()
     if str(cust_search or "").strip():
@@ -2710,14 +2812,14 @@ else:
         inv_box_info, left_on="제품코드", right_on="상품", how="left"
     ).drop(columns=["상품"], errors="ignore")
     out_of_stock_df["박스_입수"] = out_of_stock_df["박스_입수"].fillna(0).astype(int)
-    out_of_stock_df["현재고(정상환산)"] = 0
+    out_of_stock_df["현재고(정상재고)"] = 0
 
     out_of_stock_export = out_of_stock_df[
         [
             "제품코드",
             "세일즈리포트_제품명",
             "박스_입수",
-            "현재고(정상환산)",
+            "현재고(정상재고)",
             "마지막출고일자",
             "월평균출고수량",
             "출고건수",
@@ -2732,7 +2834,7 @@ else:
         }
     )
 
-    # 현재고 보유 내역 (배치 · 유효일자 · 박스 입수)
+    # 현재고 보유 내역 (배치 · 유효일자 · 박스 입수 · 센터 제외)
     in_stock_export = (
         in_stock_rows[
             [
@@ -2740,13 +2842,12 @@ else:
                 "상품명",
                 "브랜드",
                 "최종_포트폴리오",
-                "센터",
                 "셀",
                 "화주LOT",
                 "유효일자",
                 "입수량(BOX)",
-                "정상환산",
-                "불량환산",
+                "정상재고",
+                "불량재고",
                 "합계수량",
             ]
         ]
@@ -2767,7 +2868,7 @@ else:
         inv_positive.groupby("상품", as_index=False)
         .agg(
             박스_입수=("입수량(BOX)", "max"),
-            현재고_정상환산=("정상환산", "sum"),
+            현재고_정상재고=("정상재고", "sum"),
         )
     )
     sku_cur_stock["_mapped_code"] = sku_cur_stock["상품"].astype(str).str.strip().apply(map_lotion_code)
@@ -2779,40 +2880,63 @@ else:
         sku_cur_stock.groupby("_mapped_code", as_index=False)
         .agg(
             박스_입수=("박스_입수", "max"),
-            현재고_정상환산=("현재고_정상환산", "sum"),
+            현재고_정상재고=("현재고_정상재고", "sum"),
         )
     )
 
     low_merged = low_stock_candidates.merge(stock_by_mapped, on="_mapped_code", how="left")
-    low_merged["현재고_정상환산"] = low_merged["현재고_정상환산"].fillna(0.0)
+    low_merged["현재고_정상재고"] = low_merged["현재고_정상재고"].fillna(0.0)
     low_merged["박스_입수"] = low_merged["박스_입수"].fillna(0).astype(int)
 
     below_monthly_df = low_merged[
         (low_merged["월평균출고수량"] > 0)
-        & (low_merged["현재고_정상환산"] < low_merged["월평균출고수량"])
+        & (low_merged["현재고_정상재고"] < low_merged["월평균출고수량"])
     ].copy()
     below_monthly_df["부족수량(월평균대비)"] = (
-        below_monthly_df["월평균출고수량"] - below_monthly_df["현재고_정상환산"]
+        below_monthly_df["월평균출고수량"] - below_monthly_df["현재고_정상재고"]
     ).round(1)
     below_monthly_df = below_monthly_df.sort_values(
         by=["부족수량(월평균대비)", "제품코드"], ascending=[False, True]
     ).reset_index(drop=True)
+
+    inbound_df, _inbound_sheet = parse_inbound_schedule_from_bytes(
+        uploaded_inv.getvalue(), uploaded_inv.name
+    )
+    if not inbound_df.empty:
+        inbound_df["_mapped_code"] = inbound_df["제품코드"].astype(str).str.strip().apply(map_lotion_code)
+        inb_by_code = inbound_df.groupby("제품코드", as_index=False).agg(
+            입고요청일=("입고요청일", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
+            발주수량=("발주수량", "sum"),
+        )
+        inb_by_mapped = inbound_df.groupby("_mapped_code", as_index=False).agg(
+            입고요청일_m=("입고요청일", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
+            발주수량_m=("발주수량", "sum"),
+        )
+        below_monthly_df = below_monthly_df.merge(inb_by_code, on="제품코드", how="left")
+        below_monthly_df = below_monthly_df.merge(inb_by_mapped, on="_mapped_code", how="left")
+        below_monthly_df["입고요청일"] = below_monthly_df["입고요청일"].fillna(below_monthly_df["입고요청일_m"]).fillna("-")
+        below_monthly_df["발주수량"] = below_monthly_df["발주수량"].fillna(below_monthly_df["발주수량_m"]).fillna("-")
+    else:
+        below_monthly_df["입고요청일"] = "-"
+        below_monthly_df["발주수량"] = "-"
 
     below_monthly_view = below_monthly_df[
         [
             "제품코드",
             "세일즈리포트_제품명",
             "박스_입수",
-            "현재고_정상환산",
+            "현재고_정상재고",
             "월평균출고수량",
             "부족수량(월평균대비)",
             "마지막출고일자",
+            "입고요청일",
+            "발주수량",
         ]
     ].rename(
         columns={
             "세일즈리포트_제품명": "제품명",
             "박스_입수": "박스 입수",
-            "현재고_정상환산": "현재고(정상환산)",
+            "현재고_정상재고": "현재고(정상재고)",
             "월평균출고수량": "한달 평균 출고수량",
             "마지막출고일자": "마지막 출고일자",
         }
@@ -2821,14 +2945,14 @@ else:
     sm1, sm2, sm3, sm4, sm5 = st.columns(5)
     sm1.metric("조회 범위 출고이력 SKU", f"{len(cust_sku_summary):,}종")
     sm2.metric("현재고 보유 SKU", f"{in_stock_export['제품코드'].nunique():,}종")
-    sm3.metric("현재고 총 정상수량", f"{int(in_stock_export['정상환산'].sum()):,} EA")
+    sm3.metric("현재고 총 정상수량", f"{int(in_stock_export['정상재고'].sum()):,} EA")
     sm4.metric("없는 재고(결품) SKU", f"{len(out_of_stock_export):,}종")
     sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
 
     st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
     st.dataframe(in_stock_export, use_container_width=True, hide_index=True, height=300)
 
-    safe_scope_name = re.sub(r"[\\/*?:\[\]\s]+", "_", target_scope_label).strip("_") or "거래처"
+    safe_scope_name = re.sub(r"[\/*?:\[\]\s]+", "_", target_scope_label).strip("_") or "거래처"
     st.download_button(
         label=f"📥 [{target_scope_label}] 현재고 보유 내역 엑셀 다운로드 (배치·유효일자·박스입수)",
         data=build_styled_excel_sheets({"현재고_보유내역": in_stock_export}),
