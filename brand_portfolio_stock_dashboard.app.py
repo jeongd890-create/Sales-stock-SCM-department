@@ -1642,4 +1642,71 @@ else:
         )
         below_monthly_df = below_monthly_df.merge(inb_by_code, on="제품코드", how="left")
         below_monthly_df = below_monthly_df.merge(inb_by_mapped, on="_mapped_code", how="left")
-        below_monthly_df["
+        below_monthly_df["입고요청일"] = below_monthly_df["입고요청일"].fillna(below_monthly_df["입고요청일_m"]).fillna("-")
+        below_monthly_df["발주수량"] = below_monthly_df["발주수량"].fillna(below_monthly_df["발주수량_m"]).fillna("-")
+    else:
+        below_monthly_df["입고요청일"] = "-"
+        below_monthly_df["발주수량"] = "-"
+
+    def _to_month_only_str(val: str) -> str:
+        raw = str(val or "").strip()
+        if not raw or raw in {"-", "nan"}:
+            return "-"
+        parts = [p.strip() for p in raw.split(",") if p.strip() and p.strip() not in {"-", "nan"}]
+        months = []
+        for p in parts:
+            m_match = re.match(r"^(\d{4}-\d{2})", p)
+            months.append(m_match.group(1) if m_match else p)
+        uniq_m = sorted(set(months))
+        return ", ".join(uniq_m) if uniq_m else "-"
+
+    below_monthly_df["입고요청일"] = below_monthly_df["입고요청일"].apply(_to_month_only_str)
+
+    below_monthly_view = below_monthly_df[
+        [
+            "제품코드",
+            "세일즈리포트_제품명",
+            "박스_입수",
+            "현재고_정상재고",
+            "월평균출고수량",
+            "부족수량(월평균대비)",
+            "마지막출고일자",
+            "입고요청일",
+            "발주수량",
+        ]
+    ].rename(
+        columns={
+            "세일즈리포트_제품명": "제품명",
+            "박스_입수": "박스 입수",
+            "현재고_정상재고": "현재고(정상재고)",
+            "월평균출고수량": "한달 평균 출고수량",
+            "마지막출고일자": "마지막 출고일자",
+            "입고요청일": "입고요청일 (예상)",
+        }
+    )
+
+    sm1, sm2, sm3, sm4, sm5 = st.columns(5)
+    sm1.metric("조회 범위 출고이력 SKU", f"{len(cust_sku_summary):,}종")
+    sm2.metric("현재고 보유 SKU", f"{in_stock_export['제품코드'].nunique():,}종")
+    sm3.metric("현재고 총 정상수량", f"{int(in_stock_export['정상재고'].sum()):,} EA")
+    sm4.metric("없는 재고(결품) SKU", f"{len(out_of_stock_export):,}종")
+    sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
+
+    st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
+    st.dataframe(in_stock_export, use_container_width=True, hide_index=True, height=300)
+
+    safe_scope_name = re.sub(r"[\/*?:\[\]\s]+", "_", target_scope_label).strip("_") or "거래처"
+    st.download_button(
+        label=f"📥 [{target_scope_label}] 현재고 보유 내역 엑셀 다운로드 (배치·유효일자·박스입수)",
+        data=build_styled_excel_sheets({"현재고_보유내역": in_stock_export}),
+        file_name=f"{safe_scope_name}_현재고_보유내역.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+    )
+
+    st.markdown(f"#### 🚨 [{target_scope_label}] 출고 이력 제품 중 **없는 재고 (현재고 0 / 미보유 · 마지막 출고일자)**")
+    st.dataframe(out_of_stock_export, use_container_width=True, hide_index=True, height=240)
+
+    st.markdown(f"#### ⚠️ [{target_scope_label}] **한 달치 평균 출고수량({SALES_REPORT_MONTHS_SPAN}개월 평균)보다 현재고가 적은 제품코드** · 입고요청일 <small style=\"color:#64748b;\">예상</small>", unsafe_allow_html=True)
+    st.dataframe(below_monthly_view, use_container_width=True, hide_index=True, height=240)
+
