@@ -605,7 +605,6 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
     max_len = max((len(r) for r in rows[1:] if r), default=len(raw_header))
     if len(raw_header) < max_len:
         raw_header = raw_header + [f"Col_{i}" for i in range(len(raw_header), max_len)]
-    # Deduplicate header names safely
     seen = {}
     header = []
     for h in raw_header:
@@ -629,7 +628,6 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
             return df_in.columns[pos]
         return None
 
-    # F(5): Item Code1, G(6): Q'ty, I(8): 세부 입고수량, K(10): 입고요청일, L(11): 발주수량, N(13): 최종부족수량
     c_code = _col_by_pos_or_name(5, ("item code1", "item code", "제품코드", "상품코드"))
     c_qty = _col_by_pos_or_name(6, ("q'ty", "qty"))
     c_sub_in = _col_by_pos_or_name(8, ("세부 입고수량", "세부입고수량"))
@@ -644,11 +642,9 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
     work["_code"] = work[c_code].fillna("").astype(str).str.strip()
     work = work[(work["_code"] != "") & (work["_code"].str.lower() != "nan")].copy()
 
-    # 기준 1: 입고요청일(K열) 2026-11 이후 (>= 2026-11-01)
     work["_req_dt"] = pd.to_datetime(work[c_req_dt], errors="coerce")
     mask_date = work["_req_dt"] >= pd.Timestamp("2026-11-01")
 
-    # 기준 2: 세부 입고수량(I열) < Q'ty(G열)
     if c_sub_in and c_qty:
         s_sub = pd.to_numeric(work[c_sub_in], errors="coerce").fillna(0.0)
         s_qty = pd.to_numeric(work[c_qty], errors="coerce").fillna(0.0)
@@ -656,7 +652,6 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
     else:
         mask_sub = pd.Series(True, index=work.index)
 
-    # 기준 3: 최종부족수량(N열) > 0 (양수)
     if c_short:
         s_short = pd.to_numeric(work[c_short], errors="coerce").fillna(0.0)
         mask_short = s_short > 0
@@ -1043,7 +1038,6 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
 
     buf = io.BytesIO()
     wb = openpyxl.Workbook()
-    # remove default empty sheet
     wb.remove(wb.active)
 
     header_font = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
@@ -1061,7 +1055,7 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
     total_border = Border(left=thin_side, right=thin_side, top=med_top, bottom=double_bottom)
 
     for raw_title, df in sheets.items():
-        safe_title = re.sub(r"[\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
+        safe_title = re.sub(r"[\\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
         ws = wb.create_sheet(title=safe_title)
 
         cols_list = list(df.columns)
@@ -1074,7 +1068,6 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
             c_cell.border = cell_border
             c_cell.alignment = Alignment(horizontal="center", vertical="center")
 
-        num_rows = len(df)
         for r_offset, row_tup in enumerate(df.itertuples(index=False), start=2):
             vals = list(row_tup)
             ws.append(vals)
@@ -1204,7 +1197,6 @@ with top_r:
                     st.success(f"신규 제품코드 '{clean_c}' ({new_brand})가 즉시 연동되었습니다.")
                     st.rerun()
 
-# 수정사항 1: 고정 연동 '일일출고 현황' 파일 업로드 완전 삭제 -> 물류창고 재고파일 업로드만 유지
 with st.container(border=True):
     uploaded_inv = st.file_uploader(
         "📂 물류창고 재고파일 업로드",
@@ -1302,7 +1294,6 @@ qty_metric = "정상재고"
 sku_qty = inv_merged.groupby("상품", as_index=False)[["정상재고", "불량재고", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
 
-# 수정사항 3 & 7: 3개 탭 구성 (1. 브랜드·포트폴리오 현황 & 매핑 수정 / 2. sales stock / 3. 거래처별 출고이력 재고 조회)
 TAB_1 = "📊 브랜드·포트폴리오 현황 & 매핑 수정"
 TAB_2 = "📑 sales stock"
 TAB_3 = "🏢 거래처별 출고이력 재고 조회 (영업)"
@@ -1693,7 +1684,6 @@ else:
     sr_df = get_embedded_sales_report_df()
     sr_df = sr_df[sr_df["담당자"] != "마케팅"].copy()
 
-    # SKU -> 브랜드 매핑 사전 구성 (재고파일 + 기본 마스터 기반)
     sku_brand_lookup = dict(zip(inv_merged["상품"].astype(str).str.strip(), inv_merged["브랜드"].astype(str).str.strip()))
     for k_c, k_b in zip(master_df["제품코드"].astype(str).str.strip(), master_df["브랜드"].astype(str).str.strip()):
         if k_c not in sku_brand_lookup or sku_brand_lookup[k_c] == "미분류":
@@ -1706,7 +1696,6 @@ else:
 
     sr_df["_브랜드"] = sr_df["제품코드"].apply(_resolve_sku_brand)
 
-    # 1) 담당자 선택 (F열 기준 · 마케팅 제외)
     managers = sorted([m for m in sr_df["담당자"].dropna().astype(str).str.strip().unique().tolist() if m and m != "마케팅"])
     if not managers:
         st.warning("담당자 데이터가 비어 있습니다.")
@@ -1720,7 +1709,6 @@ else:
 
     mgr_df = sr_df[sr_df["담당자"] == picked_manager].copy()
 
-    # 담당자 선택 이후: 제품코드 또는 제품명 검색창 (1차)
     mgr_search = st.text_input(
         "🔍 담당자 출고이력 내 제품코드 / 제품명 검색",
         placeholder="예: ME00621, 스프레이, 립...",
@@ -1733,7 +1721,6 @@ else:
             | mgr_df["제품명"].str.lower().str.contains(q_m, na=False)
         ].copy()
 
-    # 2) Customer 선택 (A열 기준)
     customers_for_mgr = sorted(mgr_df["Customer"].unique().tolist())
     customer_options = ["전체 (담당자 출고 전체 코드)"] + customers_for_mgr
     picked_customer = st.selectbox(
@@ -1751,7 +1738,6 @@ else:
     else:
         scope_hist_df = mgr_df[mgr_df["Customer"] == picked_customer].copy()
 
-    # Customer 선택 이후: 브랜드 선택 및 제품코드/제품명 검색창 (2차)
     f_col1, f_col2 = st.columns([1.2, 1.8])
     with f_col1:
         avail_brands_tab3 = sorted(
@@ -1819,7 +1805,6 @@ else:
 
     available_codes = set(in_stock_rows["상품"].astype(str).str.strip()) | set(in_stock_rows["_mapped_code"])
 
-    # 없는 재고(현재고 0 / 미보유): 배치·유효일자 제외, 마지막 출고일자 표시
     out_of_stock_skus = cust_sku_summary[
         ~cust_sku_summary["제품코드"].astype(str).str.strip().isin(available_codes)
         & ~cust_sku_summary["제품코드"].astype(str).str.strip().apply(map_lotion_code).isin(available_codes)
@@ -1855,8 +1840,6 @@ else:
         }
     )
 
-    # 수정사항 4: 채널별 최소 잔여 유효일자 기준 미달 재고 제외
-    # 올리브영 < 545일, 쿠팡 < 365일, 다이소 < 734일, 편의점 < 545일
     _cust_norm = str(picked_customer or "").replace(" ", "").lower()
     _min_rem_days = None
     if not is_all_customers:
@@ -1872,10 +1855,8 @@ else:
     in_stock_filtered = in_stock_rows.copy()
     if _min_rem_days is not None and not in_stock_filtered.empty:
         _rem_num = pd.to_numeric(in_stock_filtered["잔여일수"], errors="coerce")
-        # 잔여일수가 숫자인 행 중 최소 잔여일수 미만인 재고 제외
         in_stock_filtered = in_stock_filtered[_rem_num.isna() | (_rem_num >= _min_rem_days)].copy()
 
-    # 수정사항 2: 현재고 보유 내역 (배치 · 유효일자 · 박스 입수)에서 '셀' 및 '센터' 제외
     in_stock_export = (
         in_stock_filtered[
             [
@@ -1903,7 +1884,6 @@ else:
         .reset_index(drop=True)
     )
 
-    # 한 달치 평균 출고수량(21개월 평균)보다 현재고가 적은 제품코드 (배치·유효일자 제외)
     sku_cur_stock = (
         inv_positive.groupby("상품", as_index=False)
         .agg(
@@ -2002,4 +1982,46 @@ else:
     sm2.metric("현재고 보유 SKU", f"{in_stock_export['제품코드'].nunique():,}종")
     sm3.metric("현재고 총 정상수량", f"{int(in_stock_export['정상재고'].sum()):,} EA")
     sm4.metric("없는 재고(결품) SKU", f"{len(out_of_stock_export):,}종")
-    sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}
+    sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
+
+    st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
+    st.caption("💡 표에서 행/셀을 드래그 또는 클릭 선택하면 아래에 **선택된 재고(정상재고/불량재고/합계수량) 합산**이 표시됩니다.")
+    in_stock_event = st.dataframe(
+        in_stock_export,
+        use_container_width=True,
+        hide_index=True,
+        height=300,
+        on_select="rerun",
+        selection_mode="multi-row",
+        key="tab3_in_stock_table",
+    )
+    sel_rows = (
+        in_stock_event.selection.rows
+        if (in_stock_event and getattr(in_stock_event, "selection", None) and in_stock_event.selection.rows)
+        else []
+    )
+    if sel_rows:
+        valid_sel = [r for r in sel_rows if 0 <= r < len(in_stock_export)]
+        sub_sel = in_stock_export.iloc[valid_sel]
+        sum_norm = int(round(pd.to_numeric(sub_sel["정상재고"], errors="coerce").fillna(0).sum()))
+        sum_bad = int(round(pd.to_numeric(sub_sel["불량재고"], errors="coerce").fillna(0).sum()))
+        sum_tot = int(round(pd.to_numeric(sub_sel["합계수량"], errors="coerce").fillna(0).sum()))
+        st.info(
+            f"📌 **선택({len(valid_sel):,}행) 재고 합산** → "
+            f"정상재고: **{sum_norm:,} EA** · 불량재고: **{sum_bad:,} EA** · 합계수량: **{sum_tot:,} EA**"
+        )
+
+    safe_scope_name = re.sub(r"[\/*?:\[\]\s]+", "_", target_scope_label).strip("_") or "거래처"
+    st.download_button(
+        label=f"📥 [{target_scope_label}] 현재고 보유 내역 엑셀 다운로드 (배치·유효일자·박스입수)",
+        data=build_styled_excel_sheets({"현재고_보유내역": in_stock_export}),
+        file_name=f"{safe_scope_name}_현재고_보유내역.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+    )
+
+    st.markdown(f"#### 🚨 [{target_scope_label}] 출고 이력 제품 중 **없는 재고 (현재고 0 / 미보유 · 마지막 출고일자)**")
+    st.dataframe(out_of_stock_export, use_container_width=True, hide_index=True, height=240)
+
+    st.markdown(f"#### ⚠️ [{target_scope_label}] **한 달치 평균 출고수량({SALES_REPORT_MONTHS_SPAN}개월 평균)보다 현재고가 적은 제품코드** · 입고요청일 <small style=\"color:#64748b;\">예상</small>", unsafe_allow_html=True)
+    st.dataframe(below_monthly_view, use_container_width=True, hide_index=True, height=240)
