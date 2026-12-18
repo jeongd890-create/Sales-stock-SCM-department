@@ -1109,36 +1109,37 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
     return buf.getvalue()
 
 
-def _append_normal_stock_total_row(
+def _to_positive_int_df(df: pd.DataFrame) -> pd.DataFrame:
+    """표시용 데이터프레임의 숫자 값을 양의 정수(0 이상 int)로 정규화."""
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df.copy()
+    out = df.copy()
+    for col in out.columns:
+        if pd.api.types.is_numeric_dtype(out[col]):
+            s = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
+            s = s.clip(lower=0.0).round(0).astype(int)
+            out[col] = s
+    return out
+
+
+def _calc_positive_int_normal_total(
     df: pd.DataFrame,
     candidates: tuple[str, ...] = ("정상재고", "합계 : 재고", "현재고(정상재고)"),
-    label_col: str | None = None,
-) -> pd.DataFrame:
-    """표의 일부로 '정상재고 합계' 1행만 추가(나머지 행/열 합계는 빈칸/대시 처리)."""
-    if df is None:
-        return pd.DataFrame()
-    out = df.copy()
-    target_col = next((c for c in candidates if c in out.columns), None)
-    if target_col is None or out.empty:
-        total_val = 0
-    else:
-        s = pd.to_numeric(out[target_col], errors="coerce").fillna(0.0)
-        if "상품" in out.columns and str(out.iloc[-1]["상품"]).strip() == "총합계":
-            s = s.iloc[:-1]
-            out = out.iloc[:-1].copy()
-        val = float(s.sum())
-        total_val = int(round(val)) if val % 1 == 0 else round(val, 2)
-
-    lbl_c = label_col or next((c for c in ("제품코드", "상품") if c in out.columns), out.columns[0] if len(out.columns) > 0 else None)
-    row_dict = {}
-    for col in out.columns:
-        if col == lbl_c:
-            row_dict[col] = "정상재고 합계"
-        elif col == target_col:
-            row_dict[col] = total_val
-        else:
-            row_dict[col] = ""
-    return pd.concat([out, pd.DataFrame([row_dict])], ignore_index=True)
+) -> int:
+    if df is None or df.empty:
+        return 0
+    target_col = next((c for c in candidates if c in df.columns), None)
+    if target_col is None:
+        return 0
+    work = df.copy()
+    if "상품" in work.columns and str(work.iloc[-1]["상품"]).strip() == "총합계":
+        work = work.iloc[:-1]
+    if "제품코드" in work.columns and str(work.iloc[-1]["제품코드"]).strip() == "정상재고 합계":
+        work = work.iloc[:-1]
+    if "상품" in work.columns and str(work.iloc[-1]["상품"]).strip() == "정상재고 합계":
+        work = work.iloc[:-1]
+    s = pd.to_numeric(work[target_col], errors="coerce").fillna(0.0).clip(lower=0.0)
+    return int(round(float(s.sum())))
 
 
 def render_table_with_drag_sum(
@@ -1149,21 +1150,15 @@ def render_table_with_drag_sum(
     selection_mode: str = "multi-row",
     on_select: str | None = None,
 ):
-    """정상재고 합계를 표의 고정 하단 행으로 포함해 렌더링하고, 마우스 드래그 시 마우스 왼쪽에 숫자 합계를 표시."""
-    import streamlit.components.v1 as components
-
-    table_df = _append_normal_stock_total_row(df, candidates=normal_col_candidates)
-
-    def _style_last_row(row):
-        if row.name == len(table_df) - 1:
-            return ["background-color: #f1f5f9; font-weight: 700; color: #0f172a; border-top: 2px solid #475569;"] * len(row)
-        return [""] * len(row)
-
-    styled = table_df.style.apply(_style_last_row, axis=1)
+    """양의 정수 표 렌더링 + 스크롤과 무관하게 표 최하단에 고정되는 정상재고 합계 행 표시."""
+    disp_df = _to_positive_int_df(df)
+    total_val = _calc_positive_int_normal_total(disp_df, candidates=normal_col_candidates)
+    target_col = next((c for c in normal_col_candidates if c in disp_df.columns), None)
+    lbl_col = next((c for c in ("제품코드", "상품") if c in disp_df.columns), disp_df.columns[0] if len(disp_df.columns) > 0 else None)
 
     if on_select:
         ev = st.dataframe(
-            styled,
+            disp_df,
             use_container_width=True,
             hide_index=True,
             height=height,
@@ -1172,135 +1167,45 @@ def render_table_with_drag_sum(
             key=key,
         )
     else:
-        ev = st.dataframe(styled, use_container_width=True, hide_index=True, height=height, key=key)
+        ev = st.dataframe(disp_df, use_container_width=True, hide_index=True, height=height, key=key)
 
-    components.html(
+    cells_html = []
+    for col in disp_df.columns:
+        if col == lbl_col:
+            cells_html.append(
+                "<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:left;white-space:nowrap;'>정상재고 합계</td>"
+            )
+        elif target_col is not None and col == target_col:
+            cells_html.append(
+                f"<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:right;white-space:nowrap;'>{total_val:,}</td>"
+            )
+        else:
+            cells_html.append("<td style='padding:7px 10px;'></td>")
+
+    st.markdown(
         f"""
-        <script>
-        (function() {{
-            const pWin = window.parent;
-            const pDoc = pWin.document;
-            const BADGE_ID = "tm_drag_sum_left_badge";
-
-            function ensureBadge() {{
-                let badge = pDoc.getElementById(BADGE_ID);
-                if (!badge) {{
-                    badge = pDoc.createElement("div");
-                    badge.id = BADGE_ID;
-                    badge.style.cssText = [
-                        "position: fixed",
-                        "z-index: 999999",
-                        "pointer-events: none",
-                        "display: none",
-                        "background: #0f172a",
-                        "color: #ffffff",
-                        "font-family: 'Malgun Gothic', sans-serif",
-                        "font-size: 12.5px",
-                        "font-weight: 700",
-                        "padding: 5px 10px",
-                        "border-radius: 6px",
-                        "box-shadow: 0 4px 12px rgba(15, 23, 42, 0.25)",
-                        "white-space: nowrap",
-                        "transform: translate(-100%, -50%)"
-                    ].join(";");
-                    pDoc.body.appendChild(badge);
-                }}
-                return badge;
-            }}
-
-            function parseNum(v) {{
-                if (v === null || v === undefined) return null;
-                const s = String(v).trim().replace(/,/g, "").replace(/EA$/i, "").trim();
-                if (!s || !/^-?\\d+(\\.\\d+)?$/.test(s)) return null;
-                const n = Number(s);
-                return Number.isFinite(n) ? n : null;
-            }}
-
-            function collectDraggedNumbers(sel) {{
-                const nums = [];
-                if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return nums;
-                const range = sel.getRangeAt(0);
-                const container = range.commonAncestorContainer;
-                const rootEl = container.nodeType === 1 ? container : container.parentElement;
-                const tableRoot = rootEl ? rootEl.closest('[data-testid="stDataFrame"], table, [role="grid"]') : null;
-
-                if (tableRoot) {{
-                    const cells = tableRoot.querySelectorAll('td, th, [role="gridcell"]');
-                    cells.forEach(c => {{
-                        if (sel.containsNode(c, true)) {{
-                            const n = parseNum(c.innerText || c.textContent);
-                            if (n !== null) nums.push(n);
-                        }}
-                    }});
-                }}
-                if (nums.length === 0) {{
-                    const raw = sel.toString();
-                    raw.split(/[\\r\\n\\t]+/).forEach(line => {{
-                        line.split(/\\s+/).forEach(tok => {{
-                            const n = parseNum(tok);
-                            if (n !== null) nums.push(n);
-                        }});
-                    }});
-                }}
-                return nums;
-            }}
-
-            if (!pDoc.__tmLeftDragSumBound) {{
-                pDoc.__tmLeftDragSumBound = true;
-                let lastMouseX = 0;
-                let lastMouseY = 0;
-
-                pDoc.addEventListener("mousemove", (e) => {{
-                    lastMouseX = e.clientX;
-                    lastMouseY = e.clientY;
-                }}, true);
-
-                pDoc.addEventListener("mouseup", (e) => {{
-                    const mx = (e && typeof e.clientX === "number" && e.clientX > 0) ? e.clientX : lastMouseX;
-                    const my = (e && typeof e.clientY === "number" && e.clientY > 0) ? e.clientY : lastMouseY;
-                    setTimeout(() => {{
-                        const badge = ensureBadge();
-                        const sel = pWin.getSelection ? pWin.getSelection() : null;
-                        const nums = collectDraggedNumbers(sel);
-                        if (nums.length > 0) {{
-                            const sum = nums.reduce((a, b) => a + b, 0);
-                            const fmt = Number.isInteger(sum) ? sum.toLocaleString() : sum.toLocaleString(undefined, {{maximumFractionDigits: 2}});
-                            badge.textContent = `합계: ${{fmt}}`;
-                            let anchorX = mx - 14;
-                            let anchorY = my;
-                            if (sel && sel.rangeCount > 0) {{
-                                const rect = sel.getRangeAt(0).getBoundingClientRect();
-                                if (rect && (rect.left > 0 || rect.top > 0)) {{
-                                    anchorX = Math.max(8, rect.left - 12);
-                                    anchorY = rect.top + rect.height / 2;
-                                }}
-                            }}
-                            badge.style.left = `${{anchorX}}px`;
-                            badge.style.top = `${{anchorY}}px`;
-                            badge.style.display = "block";
-                        }} else {{
-                            badge.style.display = "none";
-                        }}
-                    }}, 20);
-                }}, true);
-
-                pDoc.addEventListener("mousedown", (e) => {{
-                    const badge = pDoc.getElementById(BADGE_ID);
-                    if (badge && (!e.buttons || e.buttons === 1)) {{
-                        badge.style.display = "none";
-                    }}
-                }}, true);
-            }}
-        }})();
-        </script>
+        <div style="
+            position: sticky;
+            bottom: 0;
+            z-index: 20;
+            width: 100%;
+            overflow-x: auto;
+            background: #e2e8f0;
+            border: 1px solid #94a3b8;
+            border-top: 2px solid #0f172a;
+            border-radius: 0 0 6px 6px;
+        ">
+            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                <tr>{''.join(cells_html)}</tr>
+            </table>
+        </div>
         """,
-        height=0,
+        unsafe_allow_html=True,
     )
     return ev
 
 
 def render_normal_stock_total_footer(df: pd.DataFrame, candidates: tuple[str, ...] = ("정상재고", "합계 : 재고", "현재고(정상재고)")):
-    """정상재고 합계는 표 내부 고정 하단 행으로 처리하므로 별도 하단 배너는 미표시."""
     return None
 
 
@@ -1752,9 +1657,9 @@ elif st.session_state["active_tab"] == TAB_2:
             합계_총재고=("합계수량", "sum"),
         )
     )
-    piv_grp["합계_재고"] = piv_grp["합계_재고"].round(0).astype(int)
-    piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
-    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
+    piv_grp["합계_재고"] = piv_grp["합계_재고"].clip(lower=0.0).round(0).astype(int)
+    piv_grp["합계_불량"] = piv_grp["합계_불량"].clip(lower=0.0).round(0).astype(int)
+    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].clip(lower=0.0).round(0).astype(int)
 
     pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
     with pv_c1:
@@ -1792,8 +1697,8 @@ elif st.session_state["active_tab"] == TAB_2:
         columns={"합계_재고": "합계 : 재고", "합계_불량": "합계 : 불량"}
     )
 
-    tot_재고 = int(sheet2_like_df["합계 : 재고"].sum()) if not sheet2_like_df.empty else 0
-    tot_불량 = int(sheet2_like_df["합계 : 불량"].sum()) if not sheet2_like_df.empty else 0
+    tot_재고 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 재고"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
+    tot_불량 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 불량"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
 
     total_row_df = pd.DataFrame(
         [{"상품": "총합계", "상품명": "", "합계 : 재고": tot_재고, "합계 : 불량": tot_불량}]
@@ -2176,7 +2081,7 @@ else:
     sm1, sm2, sm3, sm4, sm5 = st.columns(5)
     sm1.metric("조회 범위 출고이력 SKU", f"{len(cust_sku_summary):,}종")
     sm2.metric("현재고 보유 SKU", f"{in_stock_export['제품코드'].nunique():,}종")
-    sm3.metric("현재고 총 정상수량", f"{int(in_stock_export['정상재고'].sum()):,} EA")
+    sm3.metric("현재고 총 정상수량", f"{int(round(float(pd.to_numeric(in_stock_export['정상재고'], errors='coerce').fillna(0.0).clip(lower=0.0).sum()))):,} EA")
     sm4.metric("없는 재고(결품) SKU", f"{len(out_of_stock_export):,}종")
     sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
 
