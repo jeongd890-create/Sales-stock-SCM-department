@@ -768,7 +768,7 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
     total_border = Border(left=thin_side, right=thin_side, top=med_top, bottom=double_bottom)
 
     for raw_title, df in sheets.items():
-        safe_title = re.sub(r"[\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
+        safe_title = re.sub(r"[\\/*?:\[\]]", "_", str(raw_title or "Sheet1"))[:31] or "Sheet1"
         ws = wb.create_sheet(title=safe_title)
 
         cols_list = list(df.columns)
@@ -1562,15 +1562,34 @@ else:
         }
     )
 
-    # 현재고 보유 내역 (배치 · 유효일자 · 박스 입수 · 센터 제외)
+    # 수정사항 4: 채널별 최소 잔여 유효일자 기준 미달 재고 제외
+    # 올리브영 < 545일, 쿠팡 < 365일, 다이소 < 734일, 편의점 < 545일
+    _cust_norm = str(picked_customer or "").replace(" ", "").lower()
+    _min_rem_days = None
+    if not is_all_customers:
+        if "올리브영" in _cust_norm:
+            _min_rem_days = 545
+        elif "쿠팡" in _cust_norm:
+            _min_rem_days = 365
+        elif "다이소" in _cust_norm:
+            _min_rem_days = 734
+        elif any(k in _cust_norm for k in ("편의점", "gs25", "cu", "세븐일레븐", "이마트24", "bgf", "코리아세븐", "미니스톱")):
+            _min_rem_days = 545
+
+    in_stock_filtered = in_stock_rows.copy()
+    if _min_rem_days is not None and not in_stock_filtered.empty:
+        _rem_num = pd.to_numeric(in_stock_filtered["잔여일수"], errors="coerce")
+        # 잔여일수가 숫자인 행 중 최소 잔여일수 미만인 재고 제외
+        in_stock_filtered = in_stock_filtered[_rem_num.isna() | (_rem_num >= _min_rem_days)].copy()
+
+    # 수정사항 2: 현재고 보유 내역 (배치 · 유효일자 · 박스 입수)에서 '셀' 및 '센터' 제외
     in_stock_export = (
-        in_stock_rows[
+        in_stock_filtered[
             [
                 "상품",
                 "상품명",
                 "브랜드",
                 "최종_포트폴리오",
-                "셀",
                 "화주LOT",
                 "유효일자",
                 "입수량(BOX)",
@@ -1693,7 +1712,31 @@ else:
     sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
 
     st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
-    st.dataframe(in_stock_export, use_container_width=True, hide_index=True, height=300)
+    st.caption("💡 표에서 행/셀을 드래그 또는 클릭 선택하면 아래에 **선택된 재고(정상재고/불량재고/합계수량) 합산**이 표시됩니다.")
+    in_stock_event = st.dataframe(
+        in_stock_export,
+        use_container_width=True,
+        hide_index=True,
+        height=300,
+        on_select="rerun",
+        selection_mode="multi-row",
+        key="tab3_in_stock_table",
+    )
+    sel_rows = (
+        in_stock_event.selection.rows
+        if (in_stock_event and getattr(in_stock_event, "selection", None) and in_stock_event.selection.rows)
+        else []
+    )
+    if sel_rows:
+        valid_sel = [r for r in sel_rows if 0 <= r < len(in_stock_export)]
+        sub_sel = in_stock_export.iloc[valid_sel]
+        sum_norm = int(round(pd.to_numeric(sub_sel["정상재고"], errors="coerce").fillna(0).sum()))
+        sum_bad = int(round(pd.to_numeric(sub_sel["불량재고"], errors="coerce").fillna(0).sum()))
+        sum_tot = int(round(pd.to_numeric(sub_sel["합계수량"], errors="coerce").fillna(0).sum()))
+        st.info(
+            f"📌 **선택({len(valid_sel):,}행) 재고 합산** → "
+            f"정상재고: **{sum_norm:,} EA** · 불량재고: **{sum_bad:,} EA** · 합계수량: **{sum_tot:,} EA**"
+        )
 
     safe_scope_name = re.sub(r"[\/*?:\[\]\s]+", "_", target_scope_label).strip("_") or "거래처"
     st.download_button(
