@@ -1109,6 +1109,174 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
     return buf.getvalue()
 
 
+def render_table_with_drag_sum(
+    df: pd.DataFrame,
+    key: str,
+    height: int = 300,
+    normal_col_candidates: tuple[str, ...] = ("정상재고", "합계 : 재고", "현재고(정상재고)"),
+    selection_mode: str = "multi-row",
+    on_select: str | None = None,
+):
+    """Streamlit 표 렌더링 + 마우스 드래그 시 숫자 셀 합산(JS) 및 행 선택 합산 표시."""
+    import streamlit.components.v1 as components
+
+    if on_select:
+        ev = st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True,
+            height=height,
+            on_select=on_select,
+            selection_mode=selection_mode,
+            key=key,
+        )
+    else:
+        ev = st.dataframe(df, use_container_width=True, hide_index=True, height=height, key=key)
+
+    components.html(
+        f"""
+        <div id="drag_sum_{key}" style="
+            font-family: 'Malgun Gothic', sans-serif;
+            font-size: 12.5px;
+            color: #1e293b;
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 6px 12px;
+            margin-top: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        ">
+            <span id="drag_sum_text_{key}">🖱️ 표에서 숫자를 마우스로 드래그하면 선택한 숫자의 합계가 표시됩니다.</span>
+            <button type="button" id="drag_sum_clear_{key}" style="
+                border: 1px solid #94a3b8;
+                background: #ffffff;
+                color: #334155;
+                border-radius: 4px;
+                padding: 2px 8px;
+                font-size: 11.5px;
+                cursor: pointer;
+            ">초기화</button>
+        </div>
+        <script>
+        (function() {{
+            const box = document.getElementById("drag_sum_{key}");
+            const txt = document.getElementById("drag_sum_text_{key}");
+            const clr = document.getElementById("drag_sum_clear_{key}");
+            if (!box || !txt) return;
+
+            function parseNum(v) {{
+                if (!v) return null;
+                const s = String(v).trim().replace(/,/g, "").replace(/EA$/i, "").trim();
+                if (!s || !/^-?\\d+(\\.\\d+)?$/.test(s)) return null;
+                const n = Number(s);
+                return Number.isFinite(n) ? n : null;
+            }}
+
+            function calcSelectionSum() {{
+                let nums = [];
+                try {{
+                    const sel = window.parent.getSelection ? window.parent.getSelection() : null;
+                    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {{
+                        const range = sel.getRangeAt(0);
+                        const container = range.commonAncestorContainer;
+                        const rootEl = container.nodeType === 1 ? container : container.parentElement;
+                        const table = rootEl ? rootEl.closest('[data-testid="stDataFrame"], table, [role="grid"]') : null;
+                        if (table) {{
+                            const cells = table.querySelectorAll('td, th, [role="gridcell"]');
+                            cells.forEach(c => {{
+                                if (sel.containsNode(c, true)) {{
+                                    const n = parseNum(c.innerText || c.textContent);
+                                    if (n !== null) nums.push(n);
+                                }}
+                            }});
+                            if (nums.length === 0) {{
+                                const raw = sel.toString();
+                                raw.split(/[\\r\\n\\t]+/).forEach(line => {{
+                                    line.split(/\\s+/).forEach(tok => {{
+                                        const n = parseNum(tok);
+                                        if (n !== null) nums.push(n);
+                                    }});
+                                }});
+                            }}
+                        }}
+                    }}
+                }} catch (e) {{}}
+
+                if (nums.length > 0) {{
+                    const sum = nums.reduce((a, b) => a + b, 0);
+                    const fmt = Number.isInteger(sum) ? sum.toLocaleString() : sum.toLocaleString(undefined, {{maximumFractionDigits: 2}});
+                    txt.innerHTML = `🧮 <b>드래그 합산</b>: <b>${{fmt}}</b> (숫자 ${{nums.length}}개)`;
+                }}
+            }}
+
+            if (clr) {{
+                clr.addEventListener("click", () => {{
+                    try {{
+                        const sel = window.parent.getSelection ? window.parent.getSelection() : null;
+                        if (sel) sel.removeAllRanges();
+                    }} catch (e) {{}}
+                    txt.innerHTML = "🖱️ 표에서 숫자를 마우스로 드래그하면 선택한 숫자의 합계가 표시됩니다.";
+                }});
+            }}
+
+            try {{
+                const pDoc = window.parent.document;
+                if (!pDoc.__dragSumBound) {{
+                    pDoc.__dragSumBound = true;
+                    pDoc.addEventListener("mouseup", () => {{
+                        setTimeout(() => {{
+                            const widgets = pDoc.querySelectorAll('[id^="drag_sum_text_"]');
+                            widgets.forEach(w => {{
+                                if (w.dispatchEvent) {{
+                                    w.dispatchEvent(new CustomEvent("recalcDragSum"));
+                                }}
+                            }});
+                        }}, 30);
+                    }});
+                }}
+                txt.addEventListener("recalcDragSum", calcSelectionSum);
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=46,
+    )
+    return ev
+
+
+def render_normal_stock_total_footer(df: pd.DataFrame, candidates: tuple[str, ...] = ("정상재고", "합계 : 재고", "현재고(정상재고)")):
+    """표 하단에 정상재고의 합계만 표시 (나머지 행/열 합계 미표시)."""
+    target_col = next((c for c in candidates if c in df.columns), None)
+    if target_col is None or df.empty:
+        total_val = 0
+    else:
+        s = pd.to_numeric(df[target_col], errors="coerce").fillna(0.0)
+        if not df.empty and "상품" in df.columns and str(df.iloc[-1]["상품"]).strip() == "총합계":
+            s = s.iloc[:-1]
+        val = float(s.sum())
+        total_val = int(round(val)) if val % 1 == 0 else round(val, 2)
+    st.markdown(
+        f"""
+        <div style="
+            margin-top: 4px;
+            margin-bottom: 10px;
+            padding: 8px 14px;
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-left: 4px solid #0f172a;
+            border-radius: 6px;
+            font-weight: 700;
+            color: #0f172a;
+        ">
+            정상재고 합계: {total_val:,}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def get_template_bytes() -> bytes:
     if os.path.exists(NEW_SKU_TEMPLATE_FILE):
         with open(NEW_SKU_TEMPLATE_FILE, "rb") as f:
@@ -1611,15 +1779,14 @@ elif st.session_state["active_tab"] == TAB_2:
     pm3.metric("합계 : 불량", f"{tot_불량:,}")
 
     st.caption("👇 아래 피벗 표에서 **상품코드(ME코드) 행을 클릭**하면 바로 아래에 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 즉시 표시됩니다.")
-    piv_event = st.dataframe(
+    piv_event = render_table_with_drag_sum(
         display_sheet2_df,
-        use_container_width=True,
-        hide_index=True,
+        key="sales_stock_pivot_table",
         height=360,
         on_select="rerun",
         selection_mode="single-row",
-        key="sales_stock_pivot_table",
     )
+    render_normal_stock_total_footer(sheet2_like_df, candidates=("합계 : 재고",))
 
     candidate_skus = sheet2_like_df["상품"].tolist()
     if piv_event and getattr(piv_event, "selection", None) and piv_event.selection.rows:
@@ -1651,7 +1818,8 @@ elif st.session_state["active_tab"] == TAB_2:
         ].rename(columns={"화주LOT": "배치(화주LOT)", "입수량(BOX)": "박스 입수"})
 
         me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치(화주LOT)", "센터", "셀"]).reset_index(drop=True)
-        st.dataframe(me_lot_df, use_container_width=True, hide_index=True, height=220)
+        render_table_with_drag_sum(me_lot_df, key="sales_stock_lot_table", height=220)
+        render_normal_stock_total_footer(me_lot_df, candidates=("정상재고",))
 
     st.download_button(
         label="📥 sales stock 피벗 엑셀 다운로드",
@@ -1986,15 +2154,14 @@ else:
 
     st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
     st.caption("💡 표에서 행/셀을 드래그 또는 클릭 선택하면 아래에 **선택된 재고(정상재고/불량재고/합계수량) 합산**이 표시됩니다.")
-    in_stock_event = st.dataframe(
+    in_stock_event = render_table_with_drag_sum(
         in_stock_export,
-        use_container_width=True,
-        hide_index=True,
+        key="tab3_in_stock_table",
         height=300,
         on_select="rerun",
         selection_mode="multi-row",
-        key="tab3_in_stock_table",
     )
+    render_normal_stock_total_footer(in_stock_export, candidates=("정상재고",))
     sel_rows = (
         in_stock_event.selection.rows
         if (in_stock_event and getattr(in_stock_event, "selection", None) and in_stock_event.selection.rows)
@@ -2020,8 +2187,8 @@ else:
         type="primary",
     )
 
-    st.markdown(f"#### 🚨 [{target_scope_label}] 출고 이력 제품 중 **없는 재고 (현재고 0 / 미보유 · 마지막 출고일자)**")
-    st.dataframe(out_of_stock_export, use_container_width=True, hide_index=True, height=240)
+    render_table_with_drag_sum(out_of_stock_export, key="tab3_out_of_stock_table", height=240)
+    render_normal_stock_total_footer(out_of_stock_export, candidates=("현재고(정상재고)", "정상재고"))
 
-    st.markdown(f"#### ⚠️ [{target_scope_label}] **한 달치 평균 출고수량({SALES_REPORT_MONTHS_SPAN}개월 평균)보다 현재고가 적은 제품코드** · 입고요청일 <small style=\"color:#64748b;\">예상</small>", unsafe_allow_html=True)
-    st.dataframe(below_monthly_view, use_container_width=True, hide_index=True, height=240)
+    render_table_with_drag_sum(below_monthly_view, key="tab3_below_monthly_table", height=240)
+    render_normal_stock_total_footer(below_monthly_view, candidates=("현재고(정상재고)", "정상재고"))
