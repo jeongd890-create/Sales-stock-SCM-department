@@ -1149,6 +1149,8 @@ def render_table_with_drag_sum(
     normal_col_candidates: tuple[str, ...] = ("정상재고", "합계 : 재고", "현재고(정상재고)"),
     selection_mode: str = "multi-row",
     on_select: str | None = None,
+    show_footer: bool = True,
+    footer_label: str = "정상재고 합계",
 ):
     """양의 정수 표 렌더링 + 스크롤과 무관하게 표 최하단에 고정되는 정상재고 합계 행 표시."""
     disp_df = _to_positive_int_df(df)
@@ -1169,39 +1171,40 @@ def render_table_with_drag_sum(
     else:
         ev = st.dataframe(disp_df, use_container_width=True, hide_index=True, height=height, key=key)
 
-    cells_html = []
-    for col in disp_df.columns:
-        if col == lbl_col:
-            cells_html.append(
-                "<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:left;white-space:nowrap;'>정상재고 합계</td>"
-            )
-        elif target_col is not None and col == target_col:
-            cells_html.append(
-                f"<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:right;white-space:nowrap;'>{total_val:,}</td>"
-            )
-        else:
-            cells_html.append("<td style='padding:7px 10px;'></td>")
+    if show_footer:
+        cells_html = []
+        for col in disp_df.columns:
+            if col == lbl_col:
+                cells_html.append(
+                    f"<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:left;white-space:nowrap;'>{footer_label}</td>"
+                )
+            elif target_col is not None and col == target_col:
+                cells_html.append(
+                    f"<td style='padding:7px 10px;font-weight:700;color:#0f172a;text-align:right;white-space:nowrap;'>{total_val:,}</td>"
+                )
+            else:
+                cells_html.append("<td style='padding:7px 10px;'></td>")
 
-    st.markdown(
-        f"""
-        <div style="
-            position: sticky;
-            bottom: 0;
-            z-index: 20;
-            width: 100%;
-            overflow-x: auto;
-            background: #e2e8f0;
-            border: 1px solid #94a3b8;
-            border-top: 2px solid #0f172a;
-            border-radius: 0 0 6px 6px;
-        ">
-            <table style="width:100%;border-collapse:collapse;font-size:13px;">
-                <tr>{''.join(cells_html)}</tr>
-            </table>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+        st.markdown(
+            f"""
+            <div style="
+                position: sticky;
+                bottom: 0;
+                z-index: 20;
+                width: 100%;
+                overflow-x: auto;
+                background: #e2e8f0;
+                border: 1px solid #94a3b8;
+                border-top: 2px solid #0f172a;
+                border-radius: 0 0 6px 6px;
+            ">
+                <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                    <tr>{''.join(cells_html)}</tr>
+                </table>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     return ev
 
 
@@ -1747,10 +1750,10 @@ elif st.session_state["active_tab"] == TAB_2:
         st.session_state["sales_stock_selected_sku"] = picked_me
 
         me_lot_df = sales_stock_base[sales_stock_base["상품"] == picked_me][
-            ["상품", "상품명", "센터", "셀", "화주LOT", "유효일자", "입수량(BOX)", "정상재고", "불량재고", "합계수량"]
-        ].rename(columns={"화주LOT": "배치(화주LOT)", "입수량(BOX)": "박스 입수"})
+            ["상품", "상품명", "입수량(BOX)", "정상재고", "불량재고", "합계수량", "화주LOT", "유효일자"]
+        ].rename(columns={"화주LOT": "배치", "입수량(BOX)": "박스입수"})
 
-        me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치(화주LOT)", "센터", "셀"]).reset_index(drop=True)
+        me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치"]).reset_index(drop=True)
         render_table_with_drag_sum(me_lot_df, key="sales_stock_lot_table", height=220)
         render_normal_stock_total_footer(me_lot_df, candidates=("정상재고",))
 
@@ -1926,7 +1929,6 @@ else:
             "제품코드",
             "세일즈리포트_제품명",
             "박스_입수",
-            "현재고(정상재고)",
             "마지막출고일자",
             "월평균출고수량",
             "출고건수",
@@ -1934,10 +1936,13 @@ else:
         ]
     ].rename(
         columns={
-            "세일즈리포트_제품명": "제품명",
-            "박스_입수": "박스 입수",
+            "제품코드": "상품",
+            "세일즈리포트_제품명": "상품명",
+            "박스_입수": "박스입수",
             "마지막출고일자": "마지막 출고일자",
             "월평균출고수량": "한달 평균 출고수량",
+            "출고건수": "출고건수(한달 단위)",
+            "누적출고수량": f"누적 출고수량({SALES_REPORT_MONTHS_SPAN}개월)",
         }
     )
 
@@ -1964,24 +1969,22 @@ else:
                 "상품",
                 "상품명",
                 "브랜드",
-                "최종_포트폴리오",
-                "화주LOT",
-                "유효일자",
                 "입수량(BOX)",
                 "정상재고",
                 "불량재고",
                 "합계수량",
+                "화주LOT",
+                "유효일자",
             ]
         ]
         .rename(
             columns={
-                "상품": "제품코드",
-                "상품명": "제품명",
-                "화주LOT": "배치(화주LOT)",
-                "입수량(BOX)": "박스 입수",
+                "상품명": "상품명",
+                "화주LOT": "배치",
+                "입수량(BOX)": "박스입수",
             }
         )
-        .sort_values(by=["제품코드", "유효일자", "배치(화주LOT)"])
+        .sort_values(by=["상품", "유효일자", "배치"])
         .reset_index(drop=True)
     )
 
@@ -2062,30 +2065,29 @@ else:
             "박스_입수",
             "현재고_정상재고",
             "월평균출고수량",
-            "부족수량(월평균대비)",
-            "마지막출고일자",
             "입고요청일",
             "발주수량",
         ]
     ].rename(
         columns={
-            "세일즈리포트_제품명": "제품명",
-            "박스_입수": "박스 입수",
-            "현재고_정상재고": "현재고(정상재고)",
-            "월평균출고수량": "한달 평균 출고수량",
-            "마지막출고일자": "마지막 출고일자",
-            "입고요청일": "입고요청일 (예상)",
+            "제품코드": "상품",
+            "세일즈리포트_제품명": "상품명",
+            "박스_입수": "박스입수",
+            "현재고_정상재고": "정상재고",
+            "월평균출고수량": "한달평균출고수량",
+            "입고요청일": "입고요청일",
         }
     )
 
     sm1, sm2, sm3, sm4, sm5 = st.columns(5)
     sm1.metric("조회 범위 출고이력 SKU", f"{len(cust_sku_summary):,}종")
-    sm2.metric("현재고 보유 SKU", f"{in_stock_export['제품코드'].nunique():,}종")
+    sm2.metric("현재고 보유 SKU", f"{in_stock_export['상품'].nunique():,}종")
     sm3.metric("현재고 총 정상수량", f"{int(round(float(pd.to_numeric(in_stock_export['정상재고'], errors='coerce').fillna(0.0).clip(lower=0.0).sum()))):,} EA")
     sm4.metric("없는 재고(결품) SKU", f"{len(out_of_stock_export):,}종")
     sm5.metric("한달 평균 미달 SKU", f"{len(below_monthly_view):,}종")
 
     st.markdown(f"#### ✅ [{target_scope_label}] 출고 이력 제품 중 **현재고 보유 내역** (배치 · 유효일자 · 박스 입수)")
+    st.caption("💡 표에서 행/셀을 드래그 또는 클릭 선택하면 아래에 **선택된 재고(정상재고/불량재고/합계수량) 합산**이 표시됩니다.")
     in_stock_event = render_table_with_drag_sum(
         in_stock_export,
         key="tab3_in_stock_table",
@@ -2120,9 +2122,9 @@ else:
     )
 
     st.markdown(f"#### 🚨 [{target_scope_label}] 출고 이력 제품 중 **없는 재고 (현재고 0 / 미보유 · 마지막 출고일자)**")
-    render_table_with_drag_sum(out_of_stock_export, key="tab3_out_of_stock_table", height=240)
+    render_table_with_drag_sum(out_of_stock_export, key="tab3_out_of_stock_table", height=240, show_footer=False)
     render_normal_stock_total_footer(out_of_stock_export, candidates=("현재고(정상재고)", "정상재고"))
 
     st.markdown(f"#### ⚠️ [{target_scope_label}] **한 달치 평균 출고수량({SALES_REPORT_MONTHS_SPAN}개월 평균)보다 현재고가 적은 제품코드** · 입고요청일 <small style=\"color:#64748b;\">예상</small>", unsafe_allow_html=True)
-    render_table_with_drag_sum(below_monthly_view, key="tab3_below_monthly_table", height=240)
+    render_table_with_drag_sum(below_monthly_view, key="tab3_below_monthly_table", height=240, show_footer=False)
     render_normal_stock_total_footer(below_monthly_view, candidates=("현재고(정상재고)", "정상재고"))
