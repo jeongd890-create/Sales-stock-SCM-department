@@ -19,7 +19,8 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1.1rem; padding-bottom: 2rem; }
+    .block-container { padding-top: 3.2rem; padding-bottom: 2rem; }
+    header[data-testid="stHeader"] { height: 2.6rem; background: transparent; }
     div[data-testid="stMetric"] {
         background-color: #f8fafc;
         border: 1px solid #e2e8f0;
@@ -628,7 +629,6 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
             return df_in.columns[pos]
         return None
 
-    # F(5): Item Code1, G(6): Q'ty, I(8): price/세부입고수량, K(10): 입고요청일, L(11): 발주수량, N(13): 최종부족수량, S(18): scm comments
     c_code = _col_by_pos_or_name(5, ("item code1", "item code", "제품코드", "상품코드"))
     c_qty = _col_by_pos_or_name(6, ("q'ty", "qty"))
     c_sub_in = _col_by_pos_or_name(8, ("세부 입고수량", "세부입고수량"))
@@ -1267,30 +1267,18 @@ with top_l:
     st.caption("브랜드/포트폴리오 세분화 · sales stock 피벗 및 LOT/유효일자/박스입수 조회 · 거래처별 출고이력 재고 대조")
 
 with top_r:
-    st.markdown(
-        """
-        <div style="
-            display: flex;
-            align-items: center;
-            justify-content: flex-end;
-            padding: 16px 22px;
-            background: linear-gradient(135deg, #b91c1c 0%, #dc2626 100%);
-            border-radius: 12px;
-            box-shadow: 0 4px 14px rgba(185, 28, 28, 0.22);
-            min-height: 92px;
-        ">
-            <div style="text-align: right; color: #ffffff;">
-                <div style="font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.05;">
-                    MENTHOLATUM
-                </div>
-                <div style="font-size: 12px; font-weight: 600; letter-spacing: 1px; opacity: 0.92; margin-top: 4px;">
-                    멘소래담 · SCM INVENTORY SYSTEM
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    _logo_b64 = ""
+    if os.path.exists("mentholatum_logo.png"):
+        with open("mentholatum_logo.png", "rb") as _lf:
+            _logo_b64 = base64.b64encode(_lf.read()).decode("ascii")
+    _logo_html = (
+        f'<div style="display:flex;align-items:center;justify-content:flex-end;padding-top:4px;">'
+        f'<img src="data:image/png;base64,{_logo_b64}" alt="MENTHOLATUM" style="height:84px;width:auto;object-fit:contain;" />'
+        f'</div>'
+        if _logo_b64
+        else '<div style="display:flex;align-items:center;justify-content:flex-end;padding-top:4px;font-weight:900;font-size:24px;color:#0f766e;">MENTHOLATUM</div>'
     )
+    st.markdown(_logo_html, unsafe_allow_html=True)
 
 with st.container(border=True):
     uploaded_inv = st.file_uploader(
@@ -1671,9 +1659,9 @@ elif st.session_state["active_tab"] == TAB_2:
             합계_총재고=("합계수량", "sum"),
         )
     )
-    piv_grp["합계_재고"] = piv_grp["합계_재고"].clip(lower=0.0).round(0).astype(int)
-    piv_grp["합계_불량"] = piv_grp["합계_불량"].clip(lower=0.0).round(0).astype(int)
-    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].clip(lower=0.0).round(0).astype(int)
+    piv_grp["합계_재고"] = piv_grp["합계_재고"].round(0).astype(int)
+    piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
+    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
 
     pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
     with pv_c1:
