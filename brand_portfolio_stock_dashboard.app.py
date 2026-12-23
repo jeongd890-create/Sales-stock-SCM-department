@@ -628,15 +628,18 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
             return df_in.columns[pos]
         return None
 
+    # F(5): Item Code1, G(6): Q'ty, I(8): price/세부입고수량, K(10): 입고요청일, L(11): 발주수량, N(13): 최종부족수량, S(18): scm comments
     c_code = _col_by_pos_or_name(5, ("item code1", "item code", "제품코드", "상품코드"))
     c_qty = _col_by_pos_or_name(6, ("q'ty", "qty"))
     c_sub_in = _col_by_pos_or_name(8, ("세부 입고수량", "세부입고수량"))
+    c_price = df_in.columns[8] if len(df_in.columns) > 8 else None
     c_req_dt = _col_by_pos_or_name(10, ("입고요청일", "요청일"))
     c_po_qty = _col_by_pos_or_name(11, ("발주수량",))
     c_short = _col_by_pos_or_name(13, ("최종부족수량", "부족수량"))
+    c_scm_cmt = df_in.columns[18] if len(df_in.columns) > 18 else None
 
     if not c_code or not c_req_dt or not c_po_qty:
-        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량"]), second_sheet
+        return pd.DataFrame(columns=["제품코드", "입고요청일", "발주수량", "price", "scm_comments"]), second_sheet
 
     work = df_in.copy()
     work["_code"] = work[c_code].fillna("").astype(str).str.strip()
@@ -664,19 +667,32 @@ def parse_inbound_schedule_from_bytes(file_bytes: bytes, file_name: str) -> tupl
 
     filtered_in["_req_str"] = filtered_in["_req_dt"].dt.strftime("%Y-%m-%d").fillna("-")
     filtered_in["_po_num"] = pd.to_numeric(filtered_in[c_po_qty], errors="coerce").fillna(0.0)
+    if c_price:
+        filtered_in["_price_num"] = pd.to_numeric(filtered_in[c_price], errors="coerce").fillna(0.0)
+    else:
+        filtered_in["_price_num"] = 0.0
+    if c_scm_cmt:
+        filtered_in["_scm_cmt"] = filtered_in[c_scm_cmt].fillna("").astype(str).str.strip()
+    else:
+        filtered_in["_scm_cmt"] = ""
 
     agg_in = (
         filtered_in.groupby("_code", as_index=False)
         .agg(
             입고요청일=("_req_str", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
             발주수량=("_po_num", "sum"),
+            price=("_price_num", "max"),
+            scm_comments=("_scm_cmt", lambda s: " / ".join(sorted({str(x) for x in s if str(x) and str(x).lower() != "nan"})) or "-"),
         )
         .rename(columns={"_code": "제품코드"})
     )
     agg_in["발주수량"] = agg_in["발주수량"].apply(
         lambda v: int(round(v)) if float(v) % 1 == 0 else round(float(v), 1)
     )
-    return agg_in[["제품코드", "입고요청일", "발주수량"]], second_sheet
+    agg_in["price"] = agg_in["price"].apply(
+        lambda v: int(round(v)) if float(v) % 1 == 0 else round(float(v), 1)
+    )
+    return agg_in[["제품코드", "입고요청일", "발주수량", "price", "scm_comments"]], second_sheet
 
 
 @st.cache_data(show_spinner=False)
@@ -1241,7 +1257,7 @@ if "portfolio_overrides" not in st.session_state:
 if "selected_brand" not in st.session_state:
     st.session_state["selected_brand"] = "Lotion"
 if "active_tab" not in st.session_state:
-    st.session_state["active_tab"] = "📊 브랜드·포트폴리오 현황"
+    st.session_state["active_tab"] = "📊 브랜드 카테고리별 재고"
 if "sales_stock_selected_sku" not in st.session_state:
     st.session_state["sales_stock_selected_sku"] = ""
 
@@ -1251,54 +1267,30 @@ with top_l:
     st.caption("브랜드/포트폴리오 세분화 · sales stock 피벗 및 LOT/유효일자/박스입수 조회 · 거래처별 출고이력 재고 대조")
 
 with top_r:
-    with st.container(border=True):
-        hdr_c1, hdr_c2 = st.columns([1.4, 1.0])
-        with hdr_c1:
-            st.markdown("**➕ 신규 제품코드 즉시 등록**")
-        with hdr_c2:
-            st.download_button(
-                label="📄 신규등록 양식(.xlsx)",
-                data=get_template_bytes(),
-                file_name=NEW_SKU_TEMPLATE_FILE,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-            )
-
-        with st.form("quick_new_sku_form", clear_on_submit=True):
-            f_c1, f_c2, f_c3 = st.columns([1.1, 1.1, 1.3])
-            with f_c1:
-                new_code = st.text_input("제품코드*", placeholder="예: ME00999NEW")
-            with f_c2:
-                new_brand = st.selectbox("브랜드*", options=BRAND_CHOICES, index=0)
-            with f_c3:
-                new_name = st.text_input("제품명(제품군)", placeholder="예: 아크네스 화이트 티트리 세럼")
-
-            f_c4, f_c5, f_c6 = st.columns([1.1, 1.0, 1.1])
-            with f_c4:
-                p_opts = PORTFOLIO_OPTIONS.get(new_brand, ["기본"])
-                new_port = st.selectbox("포트폴리오", options=p_opts)
-            with f_c5:
-                new_lt = st.number_input("수입LT(일)", min_value=1, max_value=365, value=90, step=5)
-            with f_c6:
-                st.write("")
-                submitted_new = st.form_submit_button("⚡ 즉시 연동", type="primary", use_container_width=True)
-
-            if submitted_new:
-                clean_c = str(new_code or "").strip()
-                if not clean_c:
-                    st.error("제품코드를 입력해주세요.")
-                else:
-                    clean_nm = str(new_name or "").strip() or f"신규등록품목 ({clean_c})"
-                    st.session_state["custom_skus"][clean_c] = {
-                        "상품명": clean_nm,
-                        "브랜드": new_brand,
-                        "포트폴리오": new_port,
-                        "수입LT": int(new_lt),
-                    }
-                    st.session_state["brand_overrides"][clean_c] = new_brand
-                    st.session_state["portfolio_overrides"][clean_c] = new_port
-                    st.success(f"신규 제품코드 '{clean_c}' ({new_brand})가 즉시 연동되었습니다.")
-                    st.rerun()
+    st.markdown(
+        """
+        <div style="
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            padding: 16px 22px;
+            background: linear-gradient(135deg, #b91c1c 0%, #dc2626 100%);
+            border-radius: 12px;
+            box-shadow: 0 4px 14px rgba(185, 28, 28, 0.22);
+            min-height: 92px;
+        ">
+            <div style="text-align: right; color: #ffffff;">
+                <div style="font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.05;">
+                    MENTHOLATUM
+                </div>
+                <div style="font-size: 12px; font-weight: 600; letter-spacing: 1px; opacity: 0.92; margin-top: 4px;">
+                    멘소래담 · SCM INVENTORY SYSTEM
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 with st.container(border=True):
     uploaded_inv = st.file_uploader(
@@ -1397,7 +1389,7 @@ qty_metric = "정상재고"
 sku_qty = inv_merged.groupby("상품", as_index=False)[["정상재고", "불량재고", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
 
-TAB_1 = "📊 브랜드·포트폴리오 현황 & 매핑 수정"
+TAB_1 = "📊 브랜드 카테고리별 재고"
 TAB_2 = "📑 sales stock"
 TAB_3 = "🏢 거래처별 출고이력 재고 조회 (영업)"
 
@@ -1545,7 +1537,26 @@ if st.session_state["active_tab"] == TAB_1:
     brand_rows = inv_merged[inv_merged["브랜드"] == sel_brand]
     st.markdown(f"### 📌 [{sel_brand}] 포트폴리오 분석")
 
-    if sel_brand in PORTFOLIO_OPTIONS:
+    if sel_brand == "Hot&Cool":
+        hc_sku = (
+            brand_rows.groupby(["상품", "상품명"], as_index=False)[qty_metric]
+            .sum()
+            .sort_values(by=qty_metric, ascending=False)
+        )
+        hc_chart_df = hc_sku.rename(columns={"상품": "제품코드", qty_metric: "재고수량(EA)"})
+        c_left, c_right = st.columns([1.2, 1.8])
+        with c_left:
+            st.bar_chart(
+                data=hc_chart_df,
+                x="제품코드",
+                y="재고수량(EA)",
+                color="제품코드",
+                height=320,
+                use_container_width=True,
+            )
+        with c_right:
+            st.dataframe(hc_chart_df[["제품코드", "상품명", "재고수량(EA)"]], use_container_width=True, hide_index=True, height=320)
+    elif sel_brand in PORTFOLIO_OPTIONS:
         c_left, c_right = st.columns([1.15, 1.85])
         with c_left:
             p_sum = (
@@ -1757,11 +1768,27 @@ elif st.session_state["active_tab"] == TAB_2:
         render_table_with_drag_sum(me_lot_df, key="sales_stock_lot_table", height=220)
         render_normal_stock_total_footer(me_lot_df, candidates=("정상재고",))
 
+    full_sales_stock_df = (
+        piv_grp[["상품", "상품명", "브랜드", "최종_포트폴리오", "합계_재고", "합계_불량", "합계_총재고"]]
+        .rename(
+            columns={
+                "합계_재고": "합계 : 재고",
+                "합계_불량": "합계 : 불량",
+                "합계_총재고": "합계 : 총재고",
+            }
+        )
+        .sort_values(by=["브랜드", "상품"])
+        .reset_index(drop=True)
+    )
     st.download_button(
-        label="📥 sales stock 피벗 엑셀 다운로드",
-        data=build_styled_excel_sheets({"sales stock": display_sheet2_df}),
-        file_name="sales_stock.xlsx",
+        label="📥 전체 sales stock 엑셀 다운로드",
+        data=build_styled_excel_sheets({
+            "전체_sales_stock": full_sales_stock_df,
+            "sales_stock_피벗": display_sheet2_df,
+        }),
+        file_name="전체_sales_stock.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
     )
 
 # ==============================================================================
@@ -1964,26 +1991,29 @@ else:
         in_stock_filtered = in_stock_filtered[_rem_num.isna() | (_rem_num >= _min_rem_days)].copy()
 
     in_stock_export = (
-        in_stock_filtered[
+        in_stock_filtered.groupby(["상품", "화주LOT"], as_index=False)
+        .agg(
+            상품명=("상품명", "first"),
+            브랜드=("브랜드", "first"),
+            박스입수=("입수량(BOX)", "max"),
+            정상재고=("정상재고", "sum"),
+            불량재고=("불량재고", "sum"),
+            합계수량=("합계수량", "sum"),
+            유효일자=("유효일자", "min"),
+        )
+        .rename(columns={"화주LOT": "배치"})[
             [
                 "상품",
                 "상품명",
                 "브랜드",
-                "입수량(BOX)",
+                "박스입수",
                 "정상재고",
                 "불량재고",
                 "합계수량",
-                "화주LOT",
+                "배치",
                 "유효일자",
             ]
         ]
-        .rename(
-            columns={
-                "상품명": "상품명",
-                "화주LOT": "배치",
-                "입수량(BOX)": "박스입수",
-            }
-        )
         .sort_values(by=["상품", "유효일자", "배치"])
         .reset_index(drop=True)
     )
@@ -2031,18 +2061,26 @@ else:
         inb_by_code = inbound_df.groupby("제품코드", as_index=False).agg(
             입고요청일=("입고요청일", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
             발주수량=("발주수량", "sum"),
+            price=("price", "max"),
+            scm_comments=("scm_comments", lambda s: " / ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
         )
         inb_by_mapped = inbound_df.groupby("_mapped_code", as_index=False).agg(
             입고요청일_m=("입고요청일", lambda s: ", ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
             발주수량_m=("발주수량", "sum"),
+            price_m=("price", "max"),
+            scm_comments_m=("scm_comments", lambda s: " / ".join(sorted({str(x) for x in s if str(x) not in {"", "-", "nan"}})) or "-"),
         )
         below_monthly_df = below_monthly_df.merge(inb_by_code, on="제품코드", how="left")
         below_monthly_df = below_monthly_df.merge(inb_by_mapped, on="_mapped_code", how="left")
         below_monthly_df["입고요청일"] = below_monthly_df["입고요청일"].fillna(below_monthly_df["입고요청일_m"]).fillna("-")
         below_monthly_df["발주수량"] = below_monthly_df["발주수량"].fillna(below_monthly_df["발주수량_m"]).fillna("-")
+        below_monthly_df["price"] = below_monthly_df["price"].fillna(below_monthly_df["price_m"]).fillna(0)
+        below_monthly_df["scm_comments"] = below_monthly_df["scm_comments"].fillna(below_monthly_df["scm_comments_m"]).fillna("-")
     else:
         below_monthly_df["입고요청일"] = "-"
         below_monthly_df["발주수량"] = "-"
+        below_monthly_df["price"] = 0
+        below_monthly_df["scm_comments"] = "-"
 
     def _to_month_only_str(val: str) -> str:
         raw = str(val or "").strip()
@@ -2067,6 +2105,8 @@ else:
             "월평균출고수량",
             "입고요청일",
             "발주수량",
+            "price",
+            "scm_comments",
         ]
     ].rename(
         columns={
@@ -2076,6 +2116,7 @@ else:
             "현재고_정상재고": "정상재고",
             "월평균출고수량": "한달평균출고수량",
             "입고요청일": "입고요청일",
+            "scm_comments": "scm comments",
         }
     )
 
