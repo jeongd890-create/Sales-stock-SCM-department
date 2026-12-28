@@ -1054,6 +1054,7 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
 
     buf = io.BytesIO()
     wb = openpyxl.Workbook()
+    # remove default empty sheet
     wb.remove(wb.active)
 
     header_font = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
@@ -1084,6 +1085,7 @@ def build_styled_excel_sheets(sheets: dict[str, pd.DataFrame]) -> bytes:
             c_cell.border = cell_border
             c_cell.alignment = Alignment(horizontal="center", vertical="center")
 
+        num_rows = len(df)
         for r_offset, row_tup in enumerate(df.itertuples(index=False), start=2):
             vals = list(row_tup)
             ws.append(vals)
@@ -1267,10 +1269,7 @@ with top_l:
     st.caption("브랜드/포트폴리오 세분화 · sales stock 피벗 및 LOT/유효일자/박스입수 조회 · 거래처별 출고이력 재고 대조")
 
 with top_r:
-    _logo_b64 = ""
-    if os.path.exists("mentholatum_logo.png"):
-        with open("mentholatum_logo.png", "rb") as _lf:
-            _logo_b64 = base64.b64encode(_lf.read()).decode("ascii")
+    _logo_b64 = "iVBORw0KGgoAAAANSUhEUgAAAOoAAAEECAYAAAAmragIAAEAAElFTkSuQmCC"
     _logo_html = (
         f'<div style="display:flex;align-items:center;justify-content:flex-end;padding-top:4px;">'
         f'<img src="data:image/png;base64,{_logo_b64}" alt="MENTHOLATUM" style="height:84px;width:auto;object-fit:contain;" />'
@@ -1377,9 +1376,9 @@ qty_metric = "정상재고"
 sku_qty = inv_merged.groupby("상품", as_index=False)[["정상재고", "불량재고", "합계수량"]].sum()
 sku_view = sku_classified.merge(sku_qty, on="상품", how="left").fillna(0)
 
-TAB_1 = "📊 브랜드 카테고리별 재고"
-TAB_2 = "📑 sales stock"
-TAB_3 = "🏢 거래처별 출고이력 재고 조회 (영업)"
+TAB_1 = "🏢 거래처별 출고이력 재고 조회 (영업)"
+TAB_2 = "📊 브랜드 카테고리별 재고"
+TAB_3 = "📑 sales stock"
 
 if st.session_state["active_tab"] not in {TAB_1, TAB_2, TAB_3}:
     st.session_state["active_tab"] = TAB_1
@@ -1411,378 +1410,9 @@ with v_col3:
         st.rerun()
 
 # ==============================================================================
-# TAB 1: 브랜드 · 포트폴리오 현황 & 매핑 수정
-# ==============================================================================
-if st.session_state["active_tab"] == TAB_1:
-    qty_metric = st.radio(
-        "수량 기준 선택",
-        options=["정상재고", "합계수량", "불량재고"],
-        format_func=lambda x: {
-            "정상재고": "정상재고 (재고 EA)",
-            "합계수량": "총재고 (정상+불량 합계)",
-            "불량재고": "불량재고 (재고 EA)",
-        }[x],
-        horizontal=True,
-        key="tab1_qty_metric_radio",
-    )
-
-    lotion_stock_qty = int(inv_merged[inv_merged["브랜드"] == "Lotion"][qty_metric].sum())
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("선택 기준 총 재고 (EA)", f"{int(inv_merged[qty_metric].sum()):,}")
-    k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_metric].sum()):,}")
-    k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
-    k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
-    k5.metric("로션 재고", f"{lotion_stock_qty:,}")
-    unassigned_sku_cnt = int((sku_view["브랜드"] == "미분류").sum())
-
-    with st.expander(
-        f"🛠️ SKU별 브랜드 매핑 수정 (고유 품목 {len(sku_view)}종 | 미분류 {unassigned_sku_cnt}종)",
-        expanded=(unassigned_sku_cnt > 0),
-    ):
-        m_c1, m_c2 = st.columns([2, 1])
-        with m_c1:
-            q_search = st.text_input("🔍 제품코드 또는 제품명 검색", placeholder="예: ME00621DCP, 아크네스, 립, 하다라보...")
-        with m_c2:
-            q_only_un = st.checkbox("미분류 품목만 보기", value=False)
-
-        edit_df = sku_view[["상품", "상품명", "브랜드"]].copy()
-        if q_search:
-            mask = edit_df["상품"].str.contains(q_search, case=False, na=False) | edit_df["상품명"].str.contains(
-                q_search, case=False, na=False
-            )
-            edit_df = edit_df[mask]
-        if q_only_un:
-            edit_df = edit_df[edit_df["브랜드"] == "미분류"]
-
-        edited_b = st.data_editor(
-            edit_df,
-            column_config={
-                "상품": st.column_config.TextColumn("제품코드", disabled=True),
-                "상품명": st.column_config.TextColumn("제품명", disabled=True),
-                "브랜드": st.column_config.SelectboxColumn("브랜드 (클릭 수정)", options=BRAND_CHOICES, required=True),
-            },
-            use_container_width=True,
-            hide_index=True,
-            height=240,
-            key="sku_brand_editor_v20",
-        )
-
-        changed_pairs = {}
-        orig_b_map = dict(zip(edit_df["상품"], edit_df["브랜드"]))
-        for r in edited_b.itertuples(index=False):
-            if r.브랜드 != orig_b_map.get(r.상품):
-                changed_pairs[r.상품] = r.브랜드
-        if changed_pairs:
-            st.session_state["brand_overrides"].update(changed_pairs)
-            st.rerun()
-
-        updated_master_export = sku_view[["상품", "브랜드", "상품명"]].rename(
-            columns={"상품": "제품코드", "상품명": "제품군"}
-        )
-        st.download_button(
-            label="💾 반영된 '브랜드_제품코드_마스터.xlsx' 다운로드",
-            data=to_excel_bytes(updated_master_export, sheet_name="Sheet1"),
-            file_name=DEFAULT_MASTER_FILE,
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-
-    st.markdown('<div class="section-title">📊 브랜드별 전체 재고 현황</div>', unsafe_allow_html=True)
-    brand_sum = (
-        inv_merged.groupby("브랜드", as_index=False)[qty_metric]
-        .sum()
-        .sort_values(by=qty_metric, ascending=False)
-    )
-    st.bar_chart(
-        data=brand_sum.rename(columns={qty_metric: "재고수량(EA)"}),
-        x="브랜드",
-        y="재고수량(EA)",
-        color="브랜드",
-        height=360,
-        use_container_width=True,
-    )
-
-    st.markdown('<div class="section-title">🔎 브랜드 선택 및 포트폴리오 조회</div>', unsafe_allow_html=True)
-    brands_list = brand_sum["브랜드"].tolist()
-    if st.session_state["selected_brand"] not in brands_list and brands_list:
-        st.session_state["selected_brand"] = brands_list[0]
-
-    b_cols = st.columns(min(len(brands_list), 6))
-    for i, b_name in enumerate(brands_list):
-        target_col = b_cols[i % len(b_cols)]
-        b_val = int(brand_sum.loc[brand_sum["브랜드"] == b_name, qty_metric].values[0])
-        is_sel = st.session_state["selected_brand"] == b_name
-        if target_col.button(
-            f"{'✅ ' if is_sel else ''}{b_name} ({b_val:,})",
-            key=f"sel_b_{b_name}",
-            type="primary" if is_sel else "secondary",
-            use_container_width=True,
-        ):
-            st.session_state["selected_brand"] = b_name
-            st.rerun()
-
-    sel_brand = st.session_state["selected_brand"]
-    brand_rows = inv_merged[inv_merged["브랜드"] == sel_brand]
-    st.markdown(f"### 📌 [{sel_brand}] 포트폴리오 분석")
-
-    if sel_brand == "Hot&Cool":
-        hc_sku = (
-            brand_rows.groupby(["상품", "상품명"], as_index=False)[qty_metric]
-            .sum()
-            .sort_values(by=qty_metric, ascending=False)
-        )
-        hc_chart_df = hc_sku.rename(columns={"상품": "제품코드", qty_metric: "재고수량(EA)"})
-        c_left, c_right = st.columns([1.2, 1.8])
-        with c_left:
-            st.bar_chart(
-                data=hc_chart_df,
-                x="제품코드",
-                y="재고수량(EA)",
-                color="제품코드",
-                height=320,
-                use_container_width=True,
-            )
-        with c_right:
-            st.dataframe(hc_chart_df[["제품코드", "상품명", "재고수량(EA)"]], use_container_width=True, hide_index=True, height=320)
-    elif sel_brand in PORTFOLIO_OPTIONS:
-        c_left, c_right = st.columns([1.15, 1.85])
-        with c_left:
-            p_sum = (
-                brand_rows.groupby("최종_포트폴리오", as_index=False)[qty_metric]
-                .sum()
-                .sort_values(by=qty_metric, ascending=False)
-            )
-            p_chart_df = p_sum.rename(columns={"최종_포트폴리오": "포트폴리오", qty_metric: "재고수량(EA)"})
-
-            if sel_brand == "Melano":
-                maf_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAF"][qty_metric].sum())
-                mam_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAM"][qty_metric].sum())
-                mak_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAK"][qty_metric].sum())
-
-                p_chart_df["maf (디에이치, 메이크)"] = p_chart_df["포트폴리오"].apply(
-                    lambda x: f"{maf_qty:,} EA" if x == "엔자임페이스 워시" else "-"
-                )
-                p_chart_df["mam (마트)"] = p_chart_df["포트폴리오"].apply(
-                    lambda x: f"{mam_qty:,} EA" if x == "엔자임페이스 워시" else "-"
-                )
-                p_chart_df["mak (수입상태)"] = p_chart_df["포트폴리오"].apply(
-                    lambda x: f"{mak_qty:,} EA" if x == "엔자임페이스 워시" else "-"
-                )
-
-                melano_chart = (
-                    alt.Chart(p_chart_df)
-                    .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-                    .encode(
-                        x=alt.X("포트폴리오:N", sort="-y", title="포트폴리오"),
-                        y=alt.Y("재고수량(EA):Q", title="재고수량(EA)"),
-                        color=alt.Color("포트폴리오:N", legend=None),
-                        tooltip=[
-                            alt.Tooltip("포트폴리오:N", title="포트폴리오"),
-                            alt.Tooltip("재고수량(EA):Q", title="합계 재고(EA)", format=","),
-                            alt.Tooltip("maf (디에이치, 메이크):N", title="maf (디에이치, 메이크)"),
-                            alt.Tooltip("mam (마트):N", title="mam (마트)"),
-                            alt.Tooltip("mak (수입상태):N", title="mak (수입상태)"),
-                        ],
-                    )
-                    .properties(height=320)
-                )
-                st.altair_chart(melano_chart, use_container_width=True)
-            else:
-                st.bar_chart(
-                    data=p_chart_df,
-                    x="포트폴리오",
-                    y="재고수량(EA)",
-                    color="포트폴리오",
-                    height=320,
-                    use_container_width=True,
-                )
-
-        with c_right:
-            b_sku_df = sku_view[sku_view["브랜드"] == sel_brand][
-                ["상품", "상품명", "최종_포트폴리오", "검수상태", qty_metric]
-            ].sort_values(by=["검수상태", qty_metric], ascending=[True, False])
-
-            need_cnt = int((b_sku_df["검수상태"] == "⚠️ 확인필요").sum())
-            if need_cnt > 0:
-                st.warning(f"⚠️ **{sel_brand}** 내 확인이 필요한 품목 **{need_cnt}종**이 있습니다. 아래 표에서 포트폴리오를 수정하세요.")
-            else:
-                st.success(f"✅ **{sel_brand}** 포트폴리오 분류가 완료되었습니다.")
-
-            only_rev = st.checkbox("⚠️ 확인필요 품목만 보기", value=(need_cnt > 0), key=f"only_rev_{sel_brand}")
-            show_p = (
-                b_sku_df[b_sku_df["검수상태"] == "⚠️ 확인필요"].drop(columns=["검수상태"]).copy()
-                if only_rev
-                else b_sku_df.drop(columns=["검수상태"]).copy()
-            )
-
-            edited_p = st.data_editor(
-                show_p,
-                column_config={
-                    "상품": st.column_config.TextColumn("제품코드", disabled=True),
-                    "상품명": st.column_config.TextColumn("제품명", disabled=True),
-                    "최종_포트폴리오": st.column_config.SelectboxColumn(
-                        "포트폴리오 (클릭 수정)", options=PORTFOLIO_OPTIONS[sel_brand], required=True
-                    ),
-                    qty_metric: st.column_config.NumberColumn("재고수량", format="%d", disabled=True),
-                },
-                use_container_width=True,
-                hide_index=True,
-                height=260,
-                key=f"p_edit_{sel_brand}",
-            )
-
-            orig_p_map = dict(zip(show_p["상품"], show_p["최종_포트폴리오"]))
-            p_changes = {}
-            for r in edited_p.itertuples(index=False):
-                if r.최종_포트폴리오 != orig_p_map.get(r.상품):
-                    p_changes[r.상품] = r.최종_포트폴리오
-            if p_changes:
-                st.session_state["portfolio_overrides"].update(p_changes)
-                st.rerun()
-
-
-# ==============================================================================
-# TAB 2: sales stock (피벗 + 클릭 시 즉시 배치·유효일자·박스입수 상세 연동)
-# ==============================================================================
-elif st.session_state["active_tab"] == TAB_2:
-    st.markdown('<div class="section-title">📑 sales stock</div>', unsafe_allow_html=True)
-
-    sales_stock_base = inv_merged[
-        ~inv_merged["셀"].astype(str).str.strip().str.lower().str.startswith("rr", na=False)
-    ].copy()
-
-    piv_grp = (
-        sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
-        .agg(
-            합계_재고=("정상재고", "sum"),
-            합계_불량=("불량재고", "sum"),
-            합계_총재고=("합계수량", "sum"),
-        )
-    )
-    piv_grp["합계_재고"] = piv_grp["합계_재고"].round(0).astype(int)
-    piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
-    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
-
-    pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
-    with pv_c1:
-        all_piv_brands = sorted(piv_grp["브랜드"].unique().tolist())
-        piv_brand_sel = st.multiselect(
-            "브랜드 필터(전체 시 미선택)",
-            options=all_piv_brands,
-            default=[],
-            key="piv_sheet2_brand_filter",
-        )
-    with pv_c2:
-        piv_hide_zero = st.checkbox("합계 : 재고 0 제외", value=True, key="piv_sheet2_hide_zero")
-    with pv_c3:
-        piv_search = st.text_input(
-            "상품코드 / 상품명 검색",
-            placeholder="예: ME00421150, 스프레이...",
-            key="piv_sheet2_search",
-        )
-
-    view_piv = piv_grp.copy()
-    if piv_brand_sel:
-        view_piv = view_piv[view_piv["브랜드"].isin(piv_brand_sel)]
-    if piv_hide_zero:
-        view_piv = view_piv[view_piv["합계_재고"] > 0]
-    if str(piv_search or "").strip():
-        q_s = str(piv_search).strip().lower()
-        view_piv = view_piv[
-            view_piv["상품"].str.lower().str.contains(q_s, na=False)
-            | view_piv["상품명"].str.lower().str.contains(q_s, na=False)
-        ]
-
-    view_piv = view_piv.sort_values(by=["상품", "상품명"]).reset_index(drop=True)
-
-    sheet2_like_df = view_piv[["상품", "상품명", "합계_재고", "합계_불량"]].rename(
-        columns={"합계_재고": "합계 : 재고", "합계_불량": "합계 : 불량"}
-    )
-
-    tot_재고 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 재고"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
-    tot_불량 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 불량"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
-
-    total_row_df = pd.DataFrame(
-        [{"상품": "총합계", "상품명": "", "합계 : 재고": tot_재고, "합계 : 불량": tot_불량}]
-    )
-    display_sheet2_df = pd.concat([sheet2_like_df, total_row_df], ignore_index=True)
-
-    pm1, pm2, pm3 = st.columns(3)
-    pm1.metric("피벗 품목 수", f"{len(sheet2_like_df):,}종")
-    pm2.metric("합계 : 재고(정상)", f"{tot_재고:,}")
-    pm3.metric("합계 : 불량", f"{tot_불량:,}")
-
-    st.caption("👇 아래 피벗 표에서 **상품코드(ME코드) 행을 클릭**하면 바로 아래에 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 즉시 표시됩니다.")
-    piv_event = render_table_with_drag_sum(
-        sheet2_like_df,
-        key="sales_stock_pivot_table",
-        height=360,
-        normal_col_candidates=("합계 : 재고",),
-        on_select="rerun",
-        selection_mode="single-row",
-    )
-    render_normal_stock_total_footer(sheet2_like_df, candidates=("합계 : 재고",))
-
-    candidate_skus = sheet2_like_df["상품"].tolist()
-    if piv_event and getattr(piv_event, "selection", None) and piv_event.selection.rows:
-        sel_row_idx = piv_event.selection.rows[0]
-        if 0 <= sel_row_idx < len(sheet2_like_df):
-            clicked_sku = str(sheet2_like_df.iloc[sel_row_idx]["상품"]).strip()
-            st.session_state["sales_stock_selected_sku"] = clicked_sku
-            st.session_state["sales_stock_me_detail_picker"] = clicked_sku
-
-    if candidate_skus:
-        if st.session_state.get("sales_stock_selected_sku") not in candidate_skus:
-            st.session_state["sales_stock_selected_sku"] = candidate_skus[0]
-        if st.session_state.get("sales_stock_me_detail_picker") not in candidate_skus:
-            st.session_state["sales_stock_me_detail_picker"] = st.session_state["sales_stock_selected_sku"]
-
-        sku_disp_map = {
-            r.상품: f"{r.상품} | {r.상품명}" for r in sheet2_like_df.itertuples(index=False)
-        }
-        picked_me = st.selectbox(
-            "🔎 선택된 ME코드의 배치(화주LOT) · 유효일자 · 박스 입수 상세 확인",
-            options=candidate_skus,
-            format_func=lambda c: sku_disp_map.get(c, c),
-            key="sales_stock_me_detail_picker",
-        )
-        st.session_state["sales_stock_selected_sku"] = picked_me
-
-        me_lot_df = sales_stock_base[sales_stock_base["상품"] == picked_me][
-            ["상품", "상품명", "입수량(BOX)", "정상재고", "불량재고", "합계수량", "화주LOT", "유효일자"]
-        ].rename(columns={"화주LOT": "배치", "입수량(BOX)": "박스입수"})
-
-        me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치"]).reset_index(drop=True)
-        render_table_with_drag_sum(me_lot_df, key="sales_stock_lot_table", height=220)
-        render_normal_stock_total_footer(me_lot_df, candidates=("정상재고",))
-
-    full_sales_stock_df = (
-        piv_grp[["상품", "상품명", "브랜드", "최종_포트폴리오", "합계_재고", "합계_불량", "합계_총재고"]]
-        .rename(
-            columns={
-                "합계_재고": "합계 : 재고",
-                "합계_불량": "합계 : 불량",
-                "합계_총재고": "합계 : 총재고",
-            }
-        )
-        .sort_values(by=["브랜드", "상품"])
-        .reset_index(drop=True)
-    )
-    st.download_button(
-        label="📥 전체 sales stock 엑셀 다운로드",
-        data=build_styled_excel_sheets({
-            "전체_sales_stock": full_sales_stock_df,
-            "sales_stock_피벗": display_sheet2_df,
-        }),
-        file_name="전체_sales_stock.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-    )
-
-# ==============================================================================
 # TAB 3: 거래처별 출고이력 재고 조회 (영업)
 # ==============================================================================
-else:
+if st.session_state["active_tab"] == TAB_1:
     t3_hdr_l, t3_hdr_r = st.columns([4.2, 1.0])
     with t3_hdr_l:
         st.markdown('<div class="section-title">🏢 거래처별 출고이력 재고 조회 (영업)</div>', unsafe_allow_html=True)
@@ -2157,3 +1787,372 @@ else:
     st.markdown(f"#### ⚠️ [{target_scope_label}] **한 달치 평균 출고수량({SALES_REPORT_MONTHS_SPAN}개월 평균)보다 현재고가 적은 제품코드** · 입고요청일 <small style=\"color:#64748b;\">예상</small>", unsafe_allow_html=True)
     render_table_with_drag_sum(below_monthly_view, key="tab3_below_monthly_table", height=240, show_footer=False)
     render_normal_stock_total_footer(below_monthly_view, candidates=("현재고(정상재고)", "정상재고"))
+
+# ==============================================================================
+# TAB 1: 브랜드 · 포트폴리오 현황 & 매핑 수정
+# ==============================================================================
+elif st.session_state["active_tab"] == TAB_2:
+    qty_metric = st.radio(
+        "수량 기준 선택",
+        options=["정상재고", "합계수량", "불량재고"],
+        format_func=lambda x: {
+            "정상재고": "정상재고 (재고 EA)",
+            "합계수량": "총재고 (정상+불량 합계)",
+            "불량재고": "불량재고 (재고 EA)",
+        }[x],
+        horizontal=True,
+        key="tab1_qty_metric_radio",
+    )
+
+    lotion_stock_qty = int(inv_merged[inv_merged["브랜드"] == "Lotion"][qty_metric].sum())
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("선택 기준 총 재고 (EA)", f"{int(inv_merged[qty_metric].sum()):,}")
+    k2.metric("Acnes", f"{int(inv_merged[inv_merged['브랜드'] == 'Acnes'][qty_metric].sum()):,}")
+    k3.metric("Lipcare", f"{int(inv_merged[inv_merged['브랜드'] == 'Lipcare'][qty_metric].sum()):,}")
+    k4.metric("HADALABO", f"{int(inv_merged[inv_merged['브랜드'] == 'HADALABO'][qty_metric].sum()):,}")
+    k5.metric("로션 재고", f"{lotion_stock_qty:,}")
+    unassigned_sku_cnt = int((sku_view["브랜드"] == "미분류").sum())
+
+    with st.expander(
+        f"🛠️ SKU별 브랜드 매핑 수정 (고유 품목 {len(sku_view)}종 | 미분류 {unassigned_sku_cnt}종)",
+        expanded=(unassigned_sku_cnt > 0),
+    ):
+        m_c1, m_c2 = st.columns([2, 1])
+        with m_c1:
+            q_search = st.text_input("🔍 제품코드 또는 제품명 검색", placeholder="예: ME00621DCP, 아크네스, 립, 하다라보...")
+        with m_c2:
+            q_only_un = st.checkbox("미분류 품목만 보기", value=False)
+
+        edit_df = sku_view[["상품", "상품명", "브랜드"]].copy()
+        if q_search:
+            mask = edit_df["상품"].str.contains(q_search, case=False, na=False) | edit_df["상품명"].str.contains(
+                q_search, case=False, na=False
+            )
+            edit_df = edit_df[mask]
+        if q_only_un:
+            edit_df = edit_df[edit_df["브랜드"] == "미분류"]
+
+        edited_b = st.data_editor(
+            edit_df,
+            column_config={
+                "상품": st.column_config.TextColumn("제품코드", disabled=True),
+                "상품명": st.column_config.TextColumn("제품명", disabled=True),
+                "브랜드": st.column_config.SelectboxColumn("브랜드 (클릭 수정)", options=BRAND_CHOICES, required=True),
+            },
+            use_container_width=True,
+            hide_index=True,
+            height=240,
+            key="sku_brand_editor_v20",
+        )
+
+        changed_pairs = {}
+        orig_b_map = dict(zip(edit_df["상품"], edit_df["브랜드"]))
+        for r in edited_b.itertuples(index=False):
+            if r.브랜드 != orig_b_map.get(r.상품):
+                changed_pairs[r.상품] = r.브랜드
+        if changed_pairs:
+            st.session_state["brand_overrides"].update(changed_pairs)
+            st.rerun()
+
+        updated_master_export = sku_view[["상품", "브랜드", "상품명"]].rename(
+            columns={"상품": "제품코드", "상품명": "제품군"}
+        )
+        st.download_button(
+            label="💾 반영된 '브랜드_제품코드_마스터.xlsx' 다운로드",
+            data=to_excel_bytes(updated_master_export, sheet_name="Sheet1"),
+            file_name=DEFAULT_MASTER_FILE,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    st.markdown('<div class="section-title">📊 브랜드별 전체 재고 현황</div>', unsafe_allow_html=True)
+    brand_sum = (
+        inv_merged.groupby("브랜드", as_index=False)[qty_metric]
+        .sum()
+        .sort_values(by=qty_metric, ascending=False)
+    )
+    st.bar_chart(
+        data=brand_sum.rename(columns={qty_metric: "재고수량(EA)"}),
+        x="브랜드",
+        y="재고수량(EA)",
+        color="브랜드",
+        height=360,
+        use_container_width=True,
+    )
+
+    st.markdown('<div class="section-title">🔎 브랜드 선택 및 포트폴리오 조회</div>', unsafe_allow_html=True)
+    brands_list = brand_sum["브랜드"].tolist()
+    if st.session_state["selected_brand"] not in brands_list and brands_list:
+        st.session_state["selected_brand"] = brands_list[0]
+
+    b_cols = st.columns(min(len(brands_list), 6))
+    for i, b_name in enumerate(brands_list):
+        target_col = b_cols[i % len(b_cols)]
+        b_val = int(brand_sum.loc[brand_sum["브랜드"] == b_name, qty_metric].values[0])
+        is_sel = st.session_state["selected_brand"] == b_name
+        if target_col.button(
+            f"{'✅ ' if is_sel else ''}{b_name} ({b_val:,})",
+            key=f"sel_b_{b_name}",
+            type="primary" if is_sel else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["selected_brand"] = b_name
+            st.rerun()
+
+    sel_brand = st.session_state["selected_brand"]
+    brand_rows = inv_merged[inv_merged["브랜드"] == sel_brand]
+    st.markdown(f"### 📌 [{sel_brand}] 포트폴리오 분석")
+
+    if sel_brand == "Hot&Cool":
+        hc_sku = (
+            brand_rows.groupby(["상품", "상품명"], as_index=False)[qty_metric]
+            .sum()
+            .sort_values(by=qty_metric, ascending=False)
+        )
+        hc_chart_df = hc_sku.rename(columns={"상품": "제품코드", qty_metric: "재고수량(EA)"})
+        c_left, c_right = st.columns([1.2, 1.8])
+        with c_left:
+            st.bar_chart(
+                data=hc_chart_df,
+                x="제품코드",
+                y="재고수량(EA)",
+                color="제품코드",
+                height=320,
+                use_container_width=True,
+            )
+        with c_right:
+            st.dataframe(hc_chart_df[["제품코드", "상품명", "재고수량(EA)"]], use_container_width=True, hide_index=True, height=320)
+    elif sel_brand in PORTFOLIO_OPTIONS:
+        c_left, c_right = st.columns([1.15, 1.85])
+        with c_left:
+            p_sum = (
+                brand_rows.groupby("최종_포트폴리오", as_index=False)[qty_metric]
+                .sum()
+                .sort_values(by=qty_metric, ascending=False)
+            )
+            p_chart_df = p_sum.rename(columns={"최종_포트폴리오": "포트폴리오", qty_metric: "재고수량(EA)"})
+
+            if sel_brand == "Melano":
+                maf_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAF"][qty_metric].sum())
+                mam_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAM"][qty_metric].sum())
+                mak_qty = int(brand_rows[brand_rows["상품"] == "ME90621MAK"][qty_metric].sum())
+
+                p_chart_df["maf (디에이치, 메이크)"] = p_chart_df["포트폴리오"].apply(
+                    lambda x: f"{maf_qty:,} EA" if x == "엔자임페이스 워시" else "-"
+                )
+                p_chart_df["mam (마트)"] = p_chart_df["포트폴리오"].apply(
+                    lambda x: f"{mam_qty:,} EA" if x == "엔자임페이스 워시" else "-"
+                )
+                p_chart_df["mak (수입상태)"] = p_chart_df["포트폴리오"].apply(
+                    lambda x: f"{mak_qty:,} EA" if x == "엔자임페이스 워시" else "-"
+                )
+
+                melano_chart = (
+                    alt.Chart(p_chart_df)
+                    .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                    .encode(
+                        x=alt.X("포트폴리오:N", sort="-y", title="포트폴리오"),
+                        y=alt.Y("재고수량(EA):Q", title="재고수량(EA)"),
+                        color=alt.Color("포트폴리오:N", legend=None),
+                        tooltip=[
+                            alt.Tooltip("포트폴리오:N", title="포트폴리오"),
+                            alt.Tooltip("재고수량(EA):Q", title="합계 재고(EA)", format=","),
+                            alt.Tooltip("maf (디에이치, 메이크):N", title="maf (디에이치, 메이크)"),
+                            alt.Tooltip("mam (마트):N", title="mam (마트)"),
+                            alt.Tooltip("mak (수입상태):N", title="mak (수입상태)"),
+                        ],
+                    )
+                    .properties(height=320)
+                )
+                st.altair_chart(melano_chart, use_container_width=True)
+            else:
+                st.bar_chart(
+                    data=p_chart_df,
+                    x="포트폴리오",
+                    y="재고수량(EA)",
+                    color="포트폴리오",
+                    height=320,
+                    use_container_width=True,
+                )
+
+        with c_right:
+            b_sku_df = sku_view[sku_view["브랜드"] == sel_brand][
+                ["상품", "상품명", "최종_포트폴리오", "검수상태", qty_metric]
+            ].sort_values(by=["검수상태", qty_metric], ascending=[True, False])
+
+            need_cnt = int((b_sku_df["검수상태"] == "⚠️ 확인필요").sum())
+            if need_cnt > 0:
+                st.warning(f"⚠️ **{sel_brand}** 내 확인이 필요한 품목 **{need_cnt}종**이 있습니다. 아래 표에서 포트폴리오를 수정하세요.")
+            else:
+                st.success(f"✅ **{sel_brand}** 포트폴리오 분류가 완료되었습니다.")
+
+            only_rev = st.checkbox("⚠️ 확인필요 품목만 보기", value=(need_cnt > 0), key=f"only_rev_{sel_brand}")
+            show_p = (
+                b_sku_df[b_sku_df["검수상태"] == "⚠️ 확인필요"].drop(columns=["검수상태"]).copy()
+                if only_rev
+                else b_sku_df.drop(columns=["검수상태"]).copy()
+            )
+
+            edited_p = st.data_editor(
+                show_p,
+                column_config={
+                    "상품": st.column_config.TextColumn("제품코드", disabled=True),
+                    "상품명": st.column_config.TextColumn("제품명", disabled=True),
+                    "최종_포트폴리오": st.column_config.SelectboxColumn(
+                        "포트폴리오 (클릭 수정)", options=PORTFOLIO_OPTIONS[sel_brand], required=True
+                    ),
+                    qty_metric: st.column_config.NumberColumn("재고수량", format="%d", disabled=True),
+                },
+                use_container_width=True,
+                hide_index=True,
+                height=260,
+                key=f"p_edit_{sel_brand}",
+            )
+
+            orig_p_map = dict(zip(show_p["상품"], show_p["최종_포트폴리오"]))
+            p_changes = {}
+            for r in edited_p.itertuples(index=False):
+                if r.최종_포트폴리오 != orig_p_map.get(r.상품):
+                    p_changes[r.상품] = r.최종_포트폴리오
+            if p_changes:
+                st.session_state["portfolio_overrides"].update(p_changes)
+                st.rerun()
+
+
+# ==============================================================================
+# TAB 2: sales stock (피벗 + 클릭 시 즉시 배치·유효일자·박스입수 상세 연동)
+# ==============================================================================
+else:
+    st.markdown('<div class="section-title">📑 sales stock</div>', unsafe_allow_html=True)
+
+    sales_stock_base = inv_merged[
+        ~inv_merged["셀"].astype(str).str.strip().str.lower().str.startswith("rr", na=False)
+    ].copy()
+
+    piv_grp = (
+        sales_stock_base.groupby(["상품", "상품명", "브랜드", "최종_포트폴리오"], as_index=False)
+        .agg(
+            합계_재고=("정상재고", "sum"),
+            합계_불량=("불량재고", "sum"),
+            합계_총재고=("합계수량", "sum"),
+        )
+    )
+    piv_grp["합계_재고"] = piv_grp["합계_재고"].round(0).astype(int)
+    piv_grp["합계_불량"] = piv_grp["합계_불량"].round(0).astype(int)
+    piv_grp["합계_총재고"] = piv_grp["합계_총재고"].round(0).astype(int)
+
+    pv_c1, pv_c2, pv_c3 = st.columns([1.4, 1.2, 1.4])
+    with pv_c1:
+        all_piv_brands = sorted(piv_grp["브랜드"].unique().tolist())
+        piv_brand_sel = st.multiselect(
+            "브랜드 필터(전체 시 미선택)",
+            options=all_piv_brands,
+            default=[],
+            key="piv_sheet2_brand_filter",
+        )
+    with pv_c2:
+        piv_hide_zero = st.checkbox("합계 : 재고 0 제외", value=True, key="piv_sheet2_hide_zero")
+    with pv_c3:
+        piv_search = st.text_input(
+            "상품코드 / 상품명 검색",
+            placeholder="예: ME00421150, 스프레이...",
+            key="piv_sheet2_search",
+        )
+
+    view_piv = piv_grp.copy()
+    if piv_brand_sel:
+        view_piv = view_piv[view_piv["브랜드"].isin(piv_brand_sel)]
+    if piv_hide_zero:
+        view_piv = view_piv[view_piv["합계_재고"] > 0]
+    if str(piv_search or "").strip():
+        q_s = str(piv_search).strip().lower()
+        view_piv = view_piv[
+            view_piv["상품"].str.lower().str.contains(q_s, na=False)
+            | view_piv["상품명"].str.lower().str.contains(q_s, na=False)
+        ]
+
+    view_piv = view_piv.sort_values(by=["상품", "상품명"]).reset_index(drop=True)
+
+    sheet2_like_df = view_piv[["상품", "상품명", "합계_재고", "합계_불량"]].rename(
+        columns={"합계_재고": "합계 : 재고", "합계_불량": "합계 : 불량"}
+    )
+
+    tot_재고 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 재고"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
+    tot_불량 = int(round(float(pd.to_numeric(sheet2_like_df["합계 : 불량"], errors="coerce").fillna(0.0).clip(lower=0.0).sum()))) if not sheet2_like_df.empty else 0
+
+    total_row_df = pd.DataFrame(
+        [{"상품": "총합계", "상품명": "", "합계 : 재고": tot_재고, "합계 : 불량": tot_불량}]
+    )
+    display_sheet2_df = pd.concat([sheet2_like_df, total_row_df], ignore_index=True)
+
+    pm1, pm2, pm3 = st.columns(3)
+    pm1.metric("피벗 품목 수", f"{len(sheet2_like_df):,}종")
+    pm2.metric("합계 : 재고(정상)", f"{tot_재고:,}")
+    pm3.metric("합계 : 불량", f"{tot_불량:,}")
+
+    st.caption("👇 아래 피벗 표에서 **상품코드(ME코드) 행을 클릭**하면 바로 아래에 해당 제품의 **배치(화주LOT) · 유효일자 · 박스 입수**가 즉시 표시됩니다.")
+    piv_event = render_table_with_drag_sum(
+        sheet2_like_df,
+        key="sales_stock_pivot_table",
+        height=360,
+        normal_col_candidates=("합계 : 재고",),
+        on_select="rerun",
+        selection_mode="single-row",
+    )
+    render_normal_stock_total_footer(sheet2_like_df, candidates=("합계 : 재고",))
+
+    candidate_skus = sheet2_like_df["상품"].tolist()
+    if piv_event and getattr(piv_event, "selection", None) and piv_event.selection.rows:
+        sel_row_idx = piv_event.selection.rows[0]
+        if 0 <= sel_row_idx < len(sheet2_like_df):
+            clicked_sku = str(sheet2_like_df.iloc[sel_row_idx]["상품"]).strip()
+            st.session_state["sales_stock_selected_sku"] = clicked_sku
+            st.session_state["sales_stock_me_detail_picker"] = clicked_sku
+
+    if candidate_skus:
+        if st.session_state.get("sales_stock_selected_sku") not in candidate_skus:
+            st.session_state["sales_stock_selected_sku"] = candidate_skus[0]
+        if st.session_state.get("sales_stock_me_detail_picker") not in candidate_skus:
+            st.session_state["sales_stock_me_detail_picker"] = st.session_state["sales_stock_selected_sku"]
+
+        sku_disp_map = {
+            r.상품: f"{r.상품} | {r.상품명}" for r in sheet2_like_df.itertuples(index=False)
+        }
+        picked_me = st.selectbox(
+            "🔎 선택된 ME코드의 배치(화주LOT) · 유효일자 · 박스 입수 상세 확인",
+            options=candidate_skus,
+            format_func=lambda c: sku_disp_map.get(c, c),
+            key="sales_stock_me_detail_picker",
+        )
+        st.session_state["sales_stock_selected_sku"] = picked_me
+
+        me_lot_df = sales_stock_base[sales_stock_base["상품"] == picked_me][
+            ["상품", "상품명", "입수량(BOX)", "정상재고", "불량재고", "합계수량", "화주LOT", "유효일자"]
+        ].rename(columns={"화주LOT": "배치", "입수량(BOX)": "박스입수"})
+
+        me_lot_df = me_lot_df.sort_values(by=["유효일자", "배치"]).reset_index(drop=True)
+        render_table_with_drag_sum(me_lot_df, key="sales_stock_lot_table", height=220)
+        render_normal_stock_total_footer(me_lot_df, candidates=("정상재고",))
+
+    full_sales_stock_df = (
+        piv_grp[["상품", "상품명", "브랜드", "최종_포트폴리오", "합계_재고", "합계_불량", "합계_총재고"]]
+        .rename(
+            columns={
+                "합계_재고": "합계 : 재고",
+                "합계_불량": "합계 : 불량",
+                "합계_총재고": "합계 : 총재고",
+            }
+        )
+        .sort_values(by=["브랜드", "상품"])
+        .reset_index(drop=True)
+    )
+    st.download_button(
+        label="📥 전체 sales stock 엑셀 다운로드",
+        data=build_styled_excel_sheets({
+            "전체_sales_stock": full_sales_stock_df,
+            "sales_stock_피벗": display_sheet2_df,
+        }),
+        file_name="전체_sales_stock.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+    )
